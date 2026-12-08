@@ -2,11 +2,11 @@
 
 ### Control-Anchored Perturbation Residual Architecture
 
-CAPRA predicts transcriptional responses to unseen single- and double-gene perturbations. It combines a sampled control state with a response anchor built from measured single-gene effects or GenePT neighbours, then learns a residual correction for cell context and gene interactions.
+CAPRA predicts transcriptional responses to unseen single- and double-gene perturbations. It combines a sampled control state, a response anchor built from measured single-gene effects or GenePT neighbours, and a learned residual correction. A learned distribution decoder samples sparse single-cell expression profiles.
 
 ![CAPRA architecture](figures/fig1.png)
 
-The model and its public API are implemented in `capra/`. The method is described in the manuscript's “Response anchors and model architecture” and “Training” sections.
+The model and its public API are implemented in `capra/`. See the manuscript's “Response anchors and model architecture” and “Training and conditional single-cell sampling” sections.
 
 ## Installation
 
@@ -54,20 +54,19 @@ data = CAPRAData(
     adata=adata, embedding_table=embeddings,
     condition_key=condition_key, perturbation_key=perturbation_key,
 )
-data.harmonize_perturbation_metadata()
-data.register_evaluation_partitions(split_strategy="auto", random_state=1)
-data.estimate_trainval_deg_reference(method="t-test")
-data.build_control_relative_training_state(
-    topk_deg=100, knn_topk=5, knn_temperature=12.0
-)
+data.setup()
+data.split(split_strategy="auto", random_state=1)
+data.compute_deg(method="t-test")
+data.prepare()
 
 model = CAPRA(data)
-model.fit_capra_response_operator(
+model.train(
     output_dir="results", run_name="capra", n_epochs=80,
     min_epochs=20, seed=24, accelerator="gpu"
 )
-predictions = model.generate_counterfactual_profiles(
-    pert_list=data.splits["test"][:3], n_pred=100
+predictions = model.predict(
+    pert_list=data.splits["test"][:3], n_pred=100,
+    anchor_summary_path=Path("results") / "anchor.txt",
 )
 ```
 

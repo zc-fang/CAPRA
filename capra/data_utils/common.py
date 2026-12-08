@@ -11,7 +11,7 @@ from scipy import sparse
 from sklearn.metrics.pairwise import cosine_similarity
 from threadpoolctl import threadpool_limits
 import torch
-from torch.utils.data import DataLoader, Dataset, get_worker_info
+from torch.utils.data import DataLoader, Dataset
 
 from utils import (
     canonical_condition_name,
@@ -52,7 +52,7 @@ class DatasetAssets:
     train_single_delta: Dict[str, np.ndarray]
     asset_config: Dict[str, Any]
     deg_mask_by_condition: Dict[str, np.ndarray]
-    condition_priors: Dict[str, Dict[str, np.ndarray]]
+    condition_priors: Dict[str, Dict[str, Any]]
     embedding_table: pd.DataFrame
     embedding_dim: int
 
@@ -90,16 +90,6 @@ def _validate_control_sampling_inputs(
         raise ValueError("control sampling requires at least one control cell")
 
 
-def _validate_mean_local_weight(mean_local_weight: float, *, mode: str) -> float:
-    """Return a finite local/global mixing weight for control contexts."""
-    local_weight = float(mean_local_weight)
-    if not np.isfinite(local_weight):
-        raise ValueError("control_context_mean_local_weight must be finite")
-    if mode in {"mix_global_globalstd", "stratified_mix_global_globalstd"} and not 0.0 <= local_weight <= 1.0:
-        raise ValueError("control_context_mean_local_weight must be in [0, 1] for mixed control modes")
-    return local_weight
-
-
 def _sample_control_means_dense(
     control_dense: np.ndarray,
     *,
@@ -121,42 +111,6 @@ def _sample_control_means_dense(
         means += control_dense[picked[:, offset]]
     means /= np.float32(control_sample_size)
     return means.astype(np.float32, copy=False)
-
-
-def _sample_control_stats_dense(
-    control_dense: np.ndarray,
-    *,
-    n_samples: int,
-    control_sample_size: int,
-    rng: np.random.Generator,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Vectorized sampling of control-group means and standard deviations."""
-    n_samples = int(n_samples)
-    control_sample_size = int(control_sample_size)
-    _validate_control_sampling_inputs(
-        control_dense,
-        n_samples=n_samples,
-        control_sample_size=control_sample_size,
-    )
-    picked = rng.integers(
-        0,
-        control_dense.shape[0],
-        size=(n_samples, control_sample_size),
-    )
-    means = np.zeros((n_samples, control_dense.shape[1]), dtype=np.float32)
-    for offset in range(control_sample_size):
-        means += control_dense[picked[:, offset]]
-    means /= np.float32(control_sample_size)
-
-    variances = np.zeros_like(means)
-    for offset in range(control_sample_size):
-        centered = control_dense[picked[:, offset]] - means
-        np.square(centered, out=centered)
-        variances += centered
-    variances /= np.float32(control_sample_size)
-    np.maximum(variances, 0.0, out=variances)
-    stds = np.sqrt(variances, out=variances)
-    return means, stds
 
 
 def _build_control_strata(control_dense: np.ndarray, *, n_strata: int = 8) -> List[np.ndarray]:
@@ -293,109 +247,30 @@ def _sample_control_context_stats_dense(
     n_samples: int,
     control_sample_size: int,
     rng: np.random.Generator,
-    mode: str = "sampled",
+    mode: str = "stratified_multik_globalstd",
     k_choices: Any = None,
     mean_local_weight: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sample control context statistics under CAPRA's supported modes.
-
-    Modes control whether the prediction context uses sampled local means,
-    global control statistics, stratified sampling, or a mixture of local and
-    global means. The returned arrays always have shape `(n_samples, n_genes)`.
-    """
-    mode = str(mode)
-    n_samples = int(n_samples)
-    control_sample_size = int(control_sample_size)
-    _validate_control_sampling_inputs(
-        control_dense,
-        n_samples=n_samples,
-        control_sample_size=control_sample_size,
-    )
-    local_weight = _validate_mean_local_weight(mean_local_weight, mode=mode)
-    global_mean = np.repeat(
-        global_control_mean[None, :],
-        n_samples,
-        axis=0,
-    ).astype(np.float32, copy=False)
-    if global_control_std is None:
-        global_std_row = control_dense.std(axis=0, dtype=np.float32).astype(np.float32, copy=False)
-    else:
-        global_std_row = np.asarray(global_control_std, dtype=np.float32)
-    global_std = np.repeat(global_std_row[None, :], n_samples, axis=0).astype(np.float32, copy=False)
-
-    if mode == "sampled":
-        return _sample_control_stats_dense(
-            control_dense,
-            n_samples=n_samples,
-            control_sample_size=control_sample_size,
-            rng=rng,
-        )
-    if mode == "global_mean":
-        return global_mean, global_std
-
-    if mode in {"sampled_globalstd", "mix_global_globalstd"}:
-        sampled_mean = _sample_control_means_dense(
-            control_dense,
-            n_samples=n_samples,
-            control_sample_size=control_sample_size,
-            rng=rng,
-        )
-        if mode == "mix_global_globalstd":
-            local_weight = float(mean_local_weight)
-            sampled_mean = (
-                local_weight * sampled_mean + (1.0 - local_weight) * global_mean
-            ).astype(np.float32, copy=False)
-        return sampled_mean.astype(np.float32, copy=False), global_std
-
-    if mode == "multik_globalstd":
-        choices = _parse_control_k_choices(k_choices, default_k=control_sample_size)
-        means = np.empty((n_samples, control_dense.shape[1]), dtype=np.float32)
-        selected_k = rng.choice(np.asarray(choices, dtype=np.int64), size=n_samples, replace=True)
-        for k in choices:
-            rows = np.flatnonzero(selected_k == int(k))
-            if len(rows) == 0:
-                continue
-            means[rows] = _sample_control_means_dense(
-                control_dense,
-                n_samples=len(rows),
-                control_sample_size=int(k),
-                rng=rng,
-            )
-        return means, global_std
-
-    if mode in {"stratified_globalstd", "stratified_mix_global_globalstd"}:
-        sampled_mean = _sample_from_strata(
+    """Sample stratified multi-k means with the global control standard deviation."""
+    if mode != 'stratified_multik_globalstd':
+        raise ValueError('CAPRA uses stratified_multik_globalstd control contexts')
+    global_std_row = control_dense.std(axis=0, dtype=np.float32) if global_control_std is None else global_control_std
+    global_std = np.repeat(global_std_row[None], n_samples, axis=0).astype(np.float32, copy=False)
+    choices = _parse_control_k_choices(k_choices, default_k=control_sample_size)
+    means = np.empty((n_samples, control_dense.shape[1]), dtype=np.float32)
+    selected_k = rng.choice(np.asarray(choices, dtype=np.int64), size=n_samples, replace=True)
+    for k in choices:
+        rows = np.flatnonzero(selected_k == int(k))
+        if len(rows) == 0:
+            continue
+        means[rows] = _sample_from_strata(
             control_dense,
             control_strata,
-            n_samples=n_samples,
-            control_sample_size=control_sample_size,
+            n_samples=len(rows),
+            control_sample_size=int(k),
             rng=rng,
         )
-        if mode == "stratified_mix_global_globalstd":
-            local_weight = float(mean_local_weight)
-            sampled_mean = (
-                local_weight * sampled_mean + (1.0 - local_weight) * global_mean
-            ).astype(np.float32, copy=False)
-        return sampled_mean.astype(np.float32, copy=False), global_std
-
-    if mode == "stratified_multik_globalstd":
-        choices = _parse_control_k_choices(k_choices, default_k=control_sample_size)
-        means = np.empty((n_samples, control_dense.shape[1]), dtype=np.float32)
-        selected_k = rng.choice(np.asarray(choices, dtype=np.int64), size=n_samples, replace=True)
-        for k in choices:
-            rows = np.flatnonzero(selected_k == int(k))
-            if len(rows) == 0:
-                continue
-            means[rows] = _sample_from_strata(
-                control_dense,
-                control_strata,
-                n_samples=len(rows),
-                control_sample_size=int(k),
-                rng=rng,
-            )
-        return means, global_std
-
-    raise ValueError(f"unknown control context mode={mode!r}")
+    return means, global_std
 
 
 def _condition_has_complete_embeddings(condition: str, embedding_index: set[str]) -> bool:
@@ -417,31 +292,7 @@ def _unique_preserve_order(items: List[str]) -> List[str]:
 
 
 def _project_seed(cfg: Dict[str, Any]) -> int:
-    """Return CAPRA's unified run seed, accepting old keys only for config compatibility."""
-    project = cfg.get("project", {})
-    if "seed" in project:
-        seed_value = int(project["seed"])
-        mismatched = [
-            f"{name}={int(project[name])}"
-            for name in ("model_init_seed", "control_context_seed")
-            if name in project and int(project[name]) != seed_value
-        ]
-        if mismatched:
-            raise ValueError(
-                "CAPRA config must use one unified project.seed; "
-                f"got seed={seed_value} and " + ", ".join(mismatched)
-            )
-        return seed_value
-    aliases = [
-        int(project[name])
-        for name in ("model_init_seed", "control_context_seed")
-        if name in project
-    ]
-    if aliases:
-        if len(set(aliases)) != 1:
-            raise ValueError("CAPRA seed aliases disagree; use project.seed")
-        return aliases[0]
-    return DEFAULT_CAPRA_SEED
+    return int(cfg['project']['seed'])
 
 
 def _sample_seed(*parts: Any) -> int:
@@ -583,11 +434,11 @@ def _get_gene_vector(embedding_table: pd.DataFrame, gene: str) -> np.ndarray:
     raise KeyError(f"missing gene embedding for perturbation gene: {gene}")
 
 
-def _weighted_average(vectors: List[np.ndarray], weights: np.ndarray) -> np.ndarray:
-    """Return a normalized weighted average of same-shaped vectors."""
+def _weighted_average(vectors: List[np.ndarray], weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the weighted average and the normalized weights used to produce it."""
     stacked = np.stack(vectors, axis=0)
     weights = weights / np.clip(weights.sum(), 1e-8, None)
-    return (stacked * weights[:, None]).sum(axis=0).astype(np.float32)
+    return (stacked * weights[:, None]).sum(axis=0).astype(np.float32), weights
 
 
 def _genept_knn_similarity(query: np.ndarray, bank_matrix: np.ndarray) -> np.ndarray:
@@ -605,12 +456,13 @@ def _build_condition_priors(
     knn_topk: int,
     knn_temperature: float,
     embedding_dim: int,
-) -> Dict[str, Dict[str, np.ndarray]]:
+) -> Dict[str, Dict[str, Any]]:
     """Build per-condition priors used by CAPRA's response operator.
 
     For each single or double perturbation, this function prepares two-slot
     gene embeddings, slot masks, empirical or KNN-retrieved single-gene deltas,
-    and reliability features consumed by CAPRA's response operator.
+    and reliability features consumed by CAPRA's response operator. The
+    donor weights are retained alongside the priors for prediction exports.
     """
     if train_single_delta:
         bank_genes = sorted(train_single_delta.keys())
@@ -619,7 +471,7 @@ def _build_condition_priors(
         bank_genes = []
         bank_matrix = np.zeros((1, embedding_dim), dtype=np.float32)
 
-    condition_priors: Dict[str, Dict[str, np.ndarray]] = {}
+    condition_priors: Dict[str, Dict[str, Any]] = {}
     for condition in conditions:
         genes = split_condition_genes(condition)
         if len(genes) > MAX_PERTURBATION_GENES:
@@ -631,6 +483,7 @@ def _build_condition_priors(
         gene_mask = np.zeros(2, dtype=np.float32)
         single_prior_deltas = np.zeros((2, global_control_mean.shape[0]), dtype=np.float32)
         single_prior_stats = np.zeros((2, 4), dtype=np.float32)
+        anchor_donors = []
         exact_seen = 0
         nn_scores: List[float] = []
         topk_scores: List[float] = []
@@ -638,6 +491,7 @@ def _build_condition_priors(
         for gene_idx, gene in enumerate(genes):
             gene_mask[gene_idx] = 1.0
             gene_embeddings[gene_idx] = _get_gene_vector(embedding_table, gene)
+            donors = []
             if bank_genes:
                 query = gene_embeddings[gene_idx].reshape(1, -1)
                 sims = _genept_knn_similarity(query, bank_matrix)
@@ -650,7 +504,8 @@ def _build_condition_priors(
                 nn_scores.append(nn_score)
                 topk_scores.extend(top_sims.tolist())
                 weights = np.exp(top_sims * knn_temperature)
-                retrieved_knn = _weighted_average([train_single_delta[item] for item in top_genes], weights)
+                retrieved_knn, weights = _weighted_average([train_single_delta[item] for item in top_genes], weights)
+                donors = list(zip(top_genes, top_sims.tolist(), weights.tolist()))
             else:
                 nn_score = 0.0
                 topk_mean = 0.0
@@ -661,12 +516,14 @@ def _build_condition_priors(
 
             if gene in train_single_delta:
                 exact_seen += 1
+                donors = [(gene, 1.0, 1.0)]
                 exact_delta = train_single_delta[gene]
                 single_prior_deltas[gene_idx] = exact_delta.astype(np.float32)
                 single_prior_stats[gene_idx] = np.array([1.0, 1.0, 1.0, 0.0], dtype=np.float32)
             else:
                 single_prior_deltas[gene_idx] = retrieved_knn.astype(np.float32)
                 single_prior_stats[gene_idx] = np.array([0.0, nn_score, topk_mean, topk_std], dtype=np.float32)
+            anchor_donors.append((gene, donors))
 
         n_genes = max(1, len(genes))
         prior_features = np.array(
@@ -688,6 +545,7 @@ def _build_condition_priors(
             "single_prior_deltas": single_prior_deltas.astype(np.float32),
             "single_prior_stats": single_prior_stats.astype(np.float32),
             "features": prior_features,
+            "anchor_donors": anchor_donors,
         }
     return condition_priors
 
@@ -699,8 +557,8 @@ def load_condition_dataset_from_adata(
     splits: Dict[str, List[str]],
     embedding_table: pd.DataFrame,
     topk_deg: int = 100,
-    knn_topk: int = 5,
-    knn_temperature: float = 12.0,
+    knn_topk: int = 10,
+    knn_temperature: float = 7.0,
     deg_frames_by_condition: Dict[str, pd.DataFrame] | None = None,
 ) -> DatasetAssets:
     """Construct all CAPRA training assets from an AnnData object.
@@ -713,7 +571,7 @@ def load_condition_dataset_from_adata(
     if deg_frames_by_condition is None:
         raise ValueError("deg_frames_by_condition is required")
 
-    adata = adata.copy()
+    adata = ad.AnnData(X=adata.X, obs=adata.obs.copy(), var=adata.var.copy())
     adata.obs["condition_canonical"] = adata.obs["condition"].astype(str).map(canonical_condition_name)
     adata.obs["perturbation_canonical"] = adata.obs["perturbation"].astype(str).map(canonical_condition_name)
 
@@ -721,9 +579,9 @@ def load_condition_dataset_from_adata(
     for key, values in splits.items():
         canonical_splits[key] = [canonical_condition_name(item) for item in values]
 
-    embedding_table = embedding_table.copy()
+    embedding_table = embedding_table.copy(deep=False)
     embedding_table.index = embedding_table.index.astype(str)
-    embedding_table = embedding_table.astype(np.float32)
+    embedding_table = embedding_table.astype(np.float32, copy=False)
     embedding_dim = int(embedding_table.shape[1])
     canonical_splits, dropped_embedding_conditions = _filter_splits_by_embeddings(
         splits=canonical_splits,
@@ -848,14 +706,14 @@ class PerturbationCellDataset(Dataset):
         split_name: str,
         base_seed: int,
         train: bool,
-        control_context_mode: str = "sampled",
+        control_context_mode: str = "stratified_multik_globalstd",
         control_context_k_choices: Any = DEFAULT_CONTROL_CONTEXT_K_CHOICES,
         control_context_mean_local_weight: float = 1.0,
     ) -> None:
         """Bind assets and configure per-item control-context sampling.
 
-        Training mode samples deterministic item-local control contexts keyed by
-        epoch and item index. Evaluation mode precomputes fixed contexts.
+        Training uses fixed deterministic item-local control contexts.
+        Evaluation precomputes its fixed context samples.
         """
         self.assets = assets
         self.split_name = split_name
@@ -870,8 +728,6 @@ class PerturbationCellDataset(Dataset):
         self.targets = _dense_rows(assets.x_matrix, self.indices)
         self.control_dense = assets.control_dense
         self.empty_mask = np.zeros(assets.adata.n_vars, dtype=np.float32)
-        self._worker_rng: np.random.Generator | None = None
-        self.epoch_index = 0
         self.fixed_control_means = None
         self.fixed_control_stds = None
         if not self.train:
@@ -892,26 +748,14 @@ class PerturbationCellDataset(Dataset):
         """Return the number of perturbed cells in the selected split."""
         return int(len(self.indices))
 
-    def _get_worker_rng(self) -> np.random.Generator:
-        """Return a worker-local RNG for legacy non-training fallback paths."""
-        if self._worker_rng is None:
-            worker = get_worker_info()
-            worker_id = worker.id if worker is not None else 0
-            self._worker_rng = np.random.default_rng(self.base_seed + 100_003 * worker_id)
-        return self._worker_rng
 
-    def set_epoch(self, epoch_index: int) -> None:
-        """Set the epoch used for item-local deterministic control-context sampling."""
-        self.epoch_index = int(epoch_index)
 
     def _sample_control_stats(self, item_index: int) -> tuple[np.ndarray, np.ndarray]:
         """Return control context statistics for one dataset item."""
         if self.fixed_control_means is not None:
             return self.fixed_control_means[item_index], self.fixed_control_stds[item_index]
         if self.train:
-            rng = np.random.default_rng(_sample_seed(self.base_seed, self.epoch_index, item_index))
-        else:
-            rng = self._get_worker_rng()
+            rng = np.random.default_rng(_sample_seed(self.base_seed, 0, item_index))
         means, stds = _sample_control_context_stats_dense(
             self.control_dense,
             control_strata=self.assets.control_strata,
@@ -957,7 +801,7 @@ class PerturbationConditionDataset(Dataset):
         split_name: str,
         base_seed: int,
         n_pred: int,
-        control_context_mode: str = "sampled",
+        control_context_mode: str = "stratified_multik_globalstd",
         control_context_k_choices: Any = DEFAULT_CONTROL_CONTEXT_K_CHOICES,
         control_context_mean_local_weight: float = 1.0,
     ) -> None:
@@ -1040,7 +884,7 @@ def build_dataloaders(assets: DatasetAssets, cfg: Dict[str, Any]) -> Dict[str, D
         split_name="train",
         base_seed=run_seed,
         train=True,
-        control_context_mode=str(cfg["data"].get("control_context_mode", "sampled")),
+        control_context_mode=str(cfg["data"].get("control_context_mode", "stratified_multik_globalstd")),
         control_context_k_choices=cfg["data"].get("control_context_k_choices", ""),
         control_context_mean_local_weight=float(cfg["data"].get("control_context_mean_local_weight", 1.0)),
     )
@@ -1049,7 +893,7 @@ def build_dataloaders(assets: DatasetAssets, cfg: Dict[str, Any]) -> Dict[str, D
         split_name="val",
         base_seed=run_seed + 10_000,
         n_pred=int(cfg["data"]["val_n_pred"]),
-        control_context_mode=str(cfg["data"].get("control_context_mode", "sampled")),
+        control_context_mode=str(cfg["data"].get("control_context_mode", "stratified_multik_globalstd")),
         control_context_k_choices=cfg["data"].get("control_context_k_choices", ""),
         control_context_mean_local_weight=float(cfg["data"].get("control_context_mean_local_weight", 1.0)),
     )
@@ -1082,14 +926,14 @@ def build_prediction_batch(
     condition: str,
     n_pred: int,
     seed: int,
-    control_prediction_mode: str = "sampled",
+    control_prediction_mode: str = "stratified_multik_globalstd",
     control_context_k_choices: Any = DEFAULT_CONTROL_CONTEXT_K_CHOICES,
     control_context_mean_local_weight: float = 1.0,
 ) -> Dict[str, torch.Tensor]:
     """Build a tensor batch for generating one perturbation condition.
 
     The batch repeats condition-level gene/prior features and samples `n_pred`
-    control contexts. `generate_counterfactual_profiles` may concatenate these
+    control contexts. `predict` may concatenate these
     batches across conditions for efficient forward passes.
     """
     priors = assets.condition_priors[condition]
@@ -1108,10 +952,6 @@ def build_prediction_batch(
         k_choices=control_context_k_choices,
         mean_local_weight=float(control_context_mean_local_weight),
     )
-    prediction_noise_seed = np.asarray(
-        [stable_int_from_text(f"{condition}|{int(seed)}|{sample_index}") for sample_index in range(n_pred)],
-        dtype=np.int64,
-    )
     feature_batch = np.ascontiguousarray(priors["features"][None, :], dtype=np.float32)
     gene_embedding_batch = np.ascontiguousarray(priors["gene_embeddings"][None, :, :], dtype=np.float32)
     gene_mask_batch = np.ascontiguousarray(priors["gene_mask"][None, :], dtype=np.float32)
@@ -1120,10 +960,88 @@ def build_prediction_batch(
     return {
         "control_mean": torch.from_numpy(control_mean),
         "control_std": torch.from_numpy(control_std),
-        "prediction_noise_seed": torch.from_numpy(prediction_noise_seed),
         "features": torch.from_numpy(feature_batch),
         "gene_embeddings": torch.from_numpy(gene_embedding_batch),
         "gene_mask": torch.from_numpy(gene_mask_batch),
         "single_prior_deltas": torch.from_numpy(single_prior_delta_batch),
         "single_prior_stats": torch.from_numpy(single_prior_stat_batch),
     }
+
+
+def calculate_train_statistics(assets):
+    ids = np.asarray(assets.split_cell_indices["train"], dtype=np.int64)
+    if len(ids) == 0:
+        raise ValueError("Distribution training requires nonempty train cells")
+    width = len(assets.var_names)
+    sum_square = np.zeros(width, np.float64)
+    maximum = np.zeros(width, np.float64)
+    positive = np.zeros(width, np.int64)
+    positive_values = []
+    for start in range(0, len(ids), 512):
+        block = assets.x_matrix[ids[start:start+512]]
+        block = block.toarray() if sparse.issparse(block) else np.asarray(block)
+        if not np.isfinite(block).all() or (block < 0).any():
+            raise ValueError("Real training expression must be finite and nonnegative")
+        square = block.astype(np.float64)
+        sum_square += np.einsum("ij,ij->j", square, square)
+        maximum = np.maximum(maximum, np.max(np.abs(block), axis=0))
+        positive += (block > 0).sum(axis=0)
+        values = np.asarray(block[block > 0], dtype=np.float32)
+        if values.size:
+            positive_values.append(values)
+    if positive_values:
+        values = np.concatenate(positive_values)
+        global_unit = float(np.median(values, overwrite_input=True))
+        if not global_unit > 0:
+            raise ValueError("Positive-expression median is not positive")
+    else:
+        global_unit = 1.
+    second = sum_square/len(ids)
+    return dict(gene_names=np.asarray(assets.var_names).astype(str),
+        scale=np.sqrt(second+global_unit**2).astype(np.float32),
+        amplitude=np.maximum(maximum, global_unit).astype(np.float32),
+        occupancy=((positive+1)/(len(ids)+2)).astype(np.float32),
+        rms=np.sqrt(second).astype(np.float32), global_unit=np.asarray(global_unit),
+        training_cells=np.asarray(len(ids)), all_zero_training=np.asarray(not bool(positive.sum())))
+
+
+@torch.no_grad()
+def sample_control_contexts(module, count, rng, device):
+    """Transfer sampled indices and reproduce the original FP32 control sums."""
+    assets, cfg = module.assets, module.cfg
+    choices = _parse_control_k_choices(cfg['data']['control_context_k_choices'])
+    selected = rng.choice(np.asarray(choices, dtype=np.int64), size=count, replace=True)
+    strata = [np.asarray(v, dtype=np.int64) for v in assets.control_strata if len(v)]
+    groups = []
+    for k in choices:
+        rows = np.flatnonzero(selected == int(k))
+        if not len(rows):
+            continue
+        if not strata:
+            picked = rng.integers(0, len(assets.control_dense), size=(len(rows), k))
+        else:
+            order = np.argsort(rng.random((len(rows), len(strata))), axis=1)
+            if k > len(strata):
+                order = np.tile(order, (1, int(np.ceil(k / len(strata)))))
+            sampled = order[:, :k]
+            picked = np.empty((len(rows), k), dtype=np.int64)
+            for stratum_id, stratum in enumerate(strata):
+                local_rows, offsets = np.nonzero(sampled == stratum_id)
+                if len(local_rows):
+                    picked[local_rows, offsets] = stratum[
+                        rng.integers(0, len(stratum), size=len(local_rows))]
+        groups.append((rows, picked, int(k)))
+    cached = getattr(module, '_control_tensor', None)
+    if cached is None or cached.device != device:
+        cached = torch.as_tensor(assets.control_dense, device=device)
+        module._control_tensor = cached
+        module._control_std = torch.as_tensor(assets.global_control_std, device=device)
+    means = torch.empty((count, cached.shape[1]), device=device, dtype=torch.float32)
+    for rows, picked, k in groups:
+        source_ids = torch.as_tensor(picked, device=device)
+        value = torch.zeros((len(rows), cached.shape[1]), device=device)
+        for offset in range(k):
+            value.add_(cached.index_select(0, source_ids[:, offset]))
+        value.div_(float(np.float32(k)))
+        means.index_copy_(0, torch.as_tensor(rows, device=device), value)
+    return means, module._control_std[None].expand(count, -1)

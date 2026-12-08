@@ -440,7 +440,6 @@ def rowwise_masked_pearson(pred: torch.Tensor, target: torch.Tensor, mask: torch
     corr = numerator / (pred_norm * target_norm + eps)
     return torch.nan_to_num(corr, nan=0.0, posinf=0.0, neginf=0.0)
 
-# ── Variance calibration (internal) ─────────────────────────────────────────
 
 def _rng_fork_devices() -> list[int]:
     if not torch.cuda.is_available():
@@ -448,12 +447,9 @@ def _rng_fork_devices() -> list[int]:
     return list(range(torch.cuda.device_count()))
 
 
-# Internal sparse-output guard (fixed strategy, not a public parameter).
-# Internal sparse-output guard — fixed parameters, not exposed as public config.
+# Fixed control-detectability mask shared by training and prediction.
 # Attenuates residual magnitude for genes with low control expression,
 # reducing noise in pseudobulk means without affecting DEG-signal genes.
-_SPARSE_RESIDUAL_MODE = "anchor_rescue_softmask"
-_SPARSE_RESIDUAL_EPS = 0.0005          # softshrink threshold on residual
 _SPARSE_CONTROL_THRESHOLD = 0.05       # detectability sigmoid midpoint
 _SPARSE_CONTROL_TEMPERATURE = 0.02     # detectability sigmoid steepness
 _SPARSE_CONTROL_USE_POSITIVE_QUANTILE = True
@@ -461,14 +457,6 @@ _SPARSE_CONTROL_POSITIVE_QUANTILE = 0.25  # use q25 of positive ctrl genes as fl
 _SPARSE_CONTROL_MASK_FLOOR = 0.25      # min mask value (25% residual preserved)
 _SPARSE_ANCHOR_RESCUE_THRESHOLD = 0.05  # |anchor_delta| above which rescue activates
 _SPARSE_ANCHOR_RESCUE_TEMPERATURE = 0.05
-
-
-def _micro_softshrink(residual):
-    """Soft-threshold tiny residuals toward zero: sign(x) * relu(|x| - eps)."""
-    eps = float(_SPARSE_RESIDUAL_EPS)
-    if eps <= 0.0:
-        return residual
-    return residual.sign() * torch.relu(residual.abs() - eps)
 
 
 def _control_detectability_mask(control_mean, anchor_delta):
@@ -497,13 +485,10 @@ def _control_detectability_mask(control_mean, anchor_delta):
 
 
 def apply_sparse_residual_guard(*, additive_residual, pair_residual, control_mean, anchor_delta, is_training):
-    """Apply control-detectability soft mask to residuals (eval only)."""
+    """Apply the same control-detectability mask in training and prediction."""
     mask = _control_detectability_mask(control_mean, anchor_delta)
     additive_residual = additive_residual * mask
     pair_residual = pair_residual * mask
-    if not is_training:
-        additive_residual = _micro_softshrink(additive_residual)
-        pair_residual = _micro_softshrink(pair_residual)
     return additive_residual, pair_residual
 
 
@@ -536,46 +521,30 @@ class TorchInitializationContext:
                 return
 
 
-def _masked_row_median(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """Median of each row considering only masked elements."""
-    x_masked = x.float().clone()
-    x_masked[~mask] = float("inf")
-    sorted_x = torch.sort(x_masked, dim=1).values
-    valid_counts = mask.sum(dim=1).clamp_min(1)
-    mid_idx = ((valid_counts - 1) // 2).long().unsqueeze(1)
-    return sorted_x.gather(1, mid_idx).squeeze(1)
-
-
-def variance_calibration_noise_scale(
-    control_mean: torch.Tensor,
-    control_std: torch.Tensor,
-    *,
-    expressed_threshold: float,
-    se_floor_mult: float,
-    noise_scale: float,
-) -> torch.Tensor:
-    """Infer extra predictive standard deviation from control-only statistics."""
-    control_mean_f32 = control_mean.float()
-    control_std_f32 = control_std.float().clamp_min(0.0)
-    expressed = control_mean_f32 > float(expressed_threshold)
-    floor = _masked_row_median(control_std_f32, expressed).unsqueeze(1)
-    floor = floor * float(se_floor_mult)
-    target_std = torch.maximum(control_std_f32, floor)
-    extra_var = (target_std.square() - control_std_f32.square()).clamp_min(0.0)
-    extra_std = torch.sqrt(extra_var) * float(noise_scale)
-    return extra_std.to(dtype=control_std.dtype)
-
-
-def deterministic_standard_normal_like(
-    template: torch.Tensor,
-    per_row_seeds: torch.Tensor,
-    salt: int,
-) -> torch.Tensor:
-    """Produce deterministic standard-normal noise keyed by (row_seed, col, salt)."""
-    gen = torch.Generator(device=template.device)
-    noise = torch.empty_like(template)
-    n_rows = template.shape[0]
-    for row in range(n_rows):
-        gen.manual_seed(int(per_row_seeds[row].item()) * 31337 + salt)
-        noise[row].normal_(generator=gen)
-    return noise
+    def response_head(self, in_features, dimension, rank, seed):
+        """Initialize shared response coefficients and affine biases reproducibly."""
+        stream_rank = 10
+        rows = 2 * dimension * stream_rank + stream_rank + dimension
+        with torch.random.fork_rng(devices=[]):
+            layer = torch.nn.Linear(in_features, rank + dimension, device='cpu')
+        weight = torch.empty(rows, in_features)
+        bias = torch.empty(rows)
+        torch.nn.init.kaiming_uniform_(weight, a=math.sqrt(5))
+        torch.nn.init.uniform_(bias, -1 / math.sqrt(in_features), 1 / math.sqrt(in_features))
+        torch.nn.init.kaiming_uniform_(weight, a=math.sqrt(5), generator=self.generator)
+        torch.nn.init.uniform_(bias, -1 / math.sqrt(in_features), 1 / math.sqrt(in_features), generator=self.generator)
+        generator = torch.Generator(device='cpu').manual_seed(stable_int_from_text(f'R11-SD-init|{int(seed)}|extra_s'))
+        coefficient_weight = torch.empty(dimension, in_features)
+        coefficient_bias = torch.empty(dimension)
+        torch.nn.init.kaiming_uniform_(coefficient_weight, a=math.sqrt(5), generator=generator)
+        torch.nn.init.uniform_(coefficient_bias, -1 / math.sqrt(in_features), 1 / math.sqrt(in_features), generator=generator)
+        offset = 2 * dimension * stream_rank
+        with torch.no_grad():
+            layer.weight[:rank].copy_(coefficient_weight[:rank])
+            layer.bias[:rank].copy_(coefficient_bias[:rank])
+            count = min(rank, stream_rank)
+            layer.weight[:count].copy_(weight[offset:offset + count])
+            layer.bias[:count].copy_(bias[offset:offset + count])
+            layer.weight[rank:].copy_(weight[offset + stream_rank:])
+            layer.bias[rank:].copy_(bias[offset + stream_rank:])
+        return layer

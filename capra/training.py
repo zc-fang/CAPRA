@@ -12,12 +12,12 @@ import torch
 from torch import nn
 from torch.optim import AdamW
 
-from data_utils import build_dataloaders
-from models.capra import CAPRAModel
-from utils import ensure_dir, rowwise_masked_pearson, save_json
+from data_utils import build_dataloaders, build_prediction_batch
+from data_utils.common import calculate_train_statistics, sample_control_contexts
+from models.capra import CAPRAModel, DistributionHead
+from utils import ensure_dir, rowwise_masked_pearson, save_json, stable_int_from_text
 
 
-DEG_POLICY_TAG = "trainval_deg_mask_v1"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CAPRA_SEED = 24
 DEFAULT_CONTROL_CONTEXT_MODE = "stratified_multik_globalstd"
@@ -42,7 +42,7 @@ def _resolve_unified_seed(
     model_init_seed: int | None = None,
     control_context_seed: int | None = None,
 ) -> int:
-    """Resolve CAPRA's single run seed from current and compatibility API names."""
+    """Resolve the public seed arguments to one unified run seed."""
     supplied: list[tuple[str, int]] = []
     for name, value in (
         ("seed", seed),
@@ -64,25 +64,7 @@ def _resolve_unified_seed(
 
 
 def project_seed(cfg: Dict[str, Any]) -> int:
-    """Return the unified CAPRA run seed from a config dictionary."""
-    project = cfg.get("project", {})
-    if "seed" in project:
-        seed_value = int(project["seed"])
-        mismatched = [
-            f"{name}={int(project[name])}"
-            for name in ("model_init_seed", "control_context_seed")
-            if name in project and int(project[name]) != seed_value
-        ]
-        if mismatched:
-            raise ValueError(
-                "CAPRA config must use one unified project.seed; "
-                f"got seed={seed_value} and " + ", ".join(mismatched)
-            )
-        return seed_value
-    return _resolve_unified_seed(
-        model_init_seed=project.get("model_init_seed"),
-        control_context_seed=project.get("control_context_seed"),
-    )
+    return int(cfg['project']['seed'])
 
 
 def _to_float(value: Any) -> float | None:
@@ -185,31 +167,27 @@ def _limited_batches(loader: Iterable, limit: Any):
         yield batch_idx, batch
 
 
-def _accumulate_metrics(
-    sums: Dict[str, float],
-    weights: Dict[str, float],
-    metrics: Dict[str, Any],
-    *,
-    weight: float,
-) -> None:
-    """Accumulate finite scalar metrics using explicit sample weights."""
-    for key, value in metrics.items():
-        if key == "loss":
-            continue
-        scalar = _to_float(value)
-        if scalar is None:
-            continue
-        sums[key] = sums.get(key, 0.0) + scalar * float(weight)
-        weights[key] = weights.get(key, 0.0) + float(weight)
+def _accumulate_metrics(sums, weights, metrics, *, weight):
+    """Accumulate detached scalar diagnostics on-device without per-metric sync."""
+    keys = [k for k,v in metrics.items() if k != "loss" and isinstance(v, torch.Tensor) and v.numel() == 1]
+    if not keys:
+        return
+    values = torch.stack([metrics[k].detach().reshape(()).double() for k in keys])
+    finite = torch.isfinite(values)
+    values = torch.where(finite, values, torch.zeros_like(values))*float(weight)
+    counts = finite.double()*float(weight)
+    for i,key in enumerate(keys):
+        sums[key] = sums.get(key, 0.) + values[i]
+        weights[key] = weights.get(key, 0.) + counts[i]
 
 
-def _finalize_metrics(sums: Dict[str, float], weights: Dict[str, float]) -> Dict[str, float]:
-    """Convert accumulated metric sums into weighted means."""
-    return {
-        key: sums[key] / weights[key]
-        for key in sorted(sums)
-        if weights.get(key, 0.0) > 0.0
-    }
+def _finalize_metrics(sums, weights):
+    """Transfer all scalar epoch summaries in one operation."""
+    keys = sorted(sums)
+    if not keys:
+        return {}
+    values = torch.stack([torch.stack([sums[k], weights[k]]) for k in keys]).detach().cpu().numpy()
+    return {k: float(v[0]/v[1]) for k,v in zip(keys, values) if v[1] > 0}
 
 
 def _current_lr(optimizer: torch.optim.Optimizer) -> float:
@@ -288,12 +266,10 @@ def _write_metrics_csv(path: Path, rows: list[Dict[str, float]]) -> None:
         "train_loss",
         "train_deg_loss",
         "train_pearson_loss",
-        "train_operator_reg",
         "train_top100deg_dual_objective",
         "val_unseen_loss",
         "val_unseen_deg_loss",
         "val_unseen_pearson_loss",
-        "val_unseen_operator_reg",
         "val_unseen_top100deg_pearson_distance",
         "val_unseen_top100deg_dual_objective",
     ]
@@ -308,19 +284,9 @@ def _write_metrics_csv(path: Path, rows: list[Dict[str, float]]) -> None:
             writer.writerow(row)
 
 
-def _torch_load(path: Path, *, map_location: torch.device | str | None = None) -> Any:
-    """Load a PyTorch checkpoint while supporting old and new torch versions."""
-    try:
-        return torch.load(path, map_location=map_location, weights_only=False)
-    except TypeError:
-        return torch.load(path, map_location=map_location)
-
-
 def _load_native_checkpoint(path: Path, *, map_location: torch.device | str | None = None) -> Dict[str, Any]:
     """Load and validate a native PyTorch CAPRA checkpoint."""
-    payload = _torch_load(path, map_location=map_location)
-    if not isinstance(payload, dict) or payload.get("format") != "capra_native_pytorch_v1":
-        raise ValueError("checkpoint is not a native PyTorch CAPRA checkpoint")
+    payload = torch.load(path, map_location=map_location, weights_only=False)
     if not isinstance(payload.get("cfg"), dict):
         raise ValueError("checkpoint is missing a CAPRA config")
     if not isinstance(payload.get("state_dict"), dict):
@@ -353,7 +319,6 @@ def _save_checkpoint(
     ensure_dir(path.parent)
     torch.save(
         {
-            "format": "capra_native_pytorch_v1",
             "state_dict": model.state_dict(),
             "cfg": copy.deepcopy(cfg),
             "epoch": int(epoch),
@@ -364,6 +329,33 @@ def _save_checkpoint(
         },
         path,
     )
+
+
+def _hurdle_energy(active_a, probability_a, gate_a, active_b, probability_b, gate_b, target, mask):
+    x_a, x_b = gate_a.detach()*active_a, gate_b.detach()*active_b
+    mask = mask.double()
+    root_dimension = torch.sqrt(mask.sum(-1).clamp_min(1.))
+    a, b, cross = (x_a-target)*mask, (x_b-target)*mask, (x_a-x_b)*mask
+    score = .5*(torch.linalg.vector_norm(a, dim=-1)+torch.linalg.vector_norm(b, dim=-1)
+                 -torch.linalg.vector_norm(cross, dim=-1))/root_dimension
+    with torch.no_grad():
+        ra = (a.square().sum(-1, keepdim=True)-a.square()).clamp_min(0.)
+        rb = (b.square().sum(-1, keepdim=True)-b.square()).clamp_min(0.)
+        rc = (cross.square().sum(-1, keepdim=True)-cross.square()).clamp_min(0.)
+        a_on = torch.sqrt(ra+((active_a-target)*mask).square())
+        a_off = torch.sqrt(ra+(target*mask).square())
+        b_on = torch.sqrt(rb+((active_b-target)*mask).square())
+        b_off = torch.sqrt(rb+(target*mask).square())
+        c_a_on = torch.sqrt(rc+((active_a-x_b)*mask).square())
+        c_a_off = torch.sqrt(rc+(x_b*mask).square())
+        c_b_on = torch.sqrt(rc+((x_a-active_b)*mask).square())
+        c_b_off = torch.sqrt(rc+(x_a*mask).square())
+        factor = .5/root_dimension[:, None]
+        delta_a = factor*(a_on-a_off-c_a_on+c_a_off)
+        delta_b = factor*(b_on-b_off-c_b_on+c_b_off)
+    measure = ((probability_a-probability_a.detach())*delta_a.detach()
+               +(probability_b-probability_b.detach())*delta_b.detach()).sum(-1)
+    return score+measure
 
 
 class CAPRATrainingModule(nn.Module):
@@ -390,8 +382,19 @@ class CAPRATrainingModule(nn.Module):
         )
         self.deg_weight = float(cfg["loss"]["deg_weight"])
         self.pearson_weight = float(cfg["loss"]["pearson_weight"])
-        self.operator_reg_weight = float(cfg["loss"]["operator_reg_weight"])
         self.register_buffer("global_control_mean", torch.from_numpy(assets.global_control_mean.astype(np.float32)))
+        self.distribution_head = DistributionHead(
+            embeddings=self.model.additive_residual_decoder.target_gene_embeddings,
+            feature_dim=int(cfg['model']['gene_hidden_dim'])+int(cfg['model']['latent_dim']),
+            global_control_mean=self.global_control_mean,
+            statistics=calculate_train_statistics(assets), seed=project_seed(cfg))
+        self._shape_epoch = 0
+        self._shape_panels = {}
+        self._shape_width = min(len(assets.var_names), 356)
+        for condition in assets.splits['train']:
+            if condition != 'control':
+                mask = assets.deg_mask_by_condition[condition] > 0
+                self._shape_panels[condition] = (np.flatnonzero(mask), np.flatnonzero(~mask))
 
     @classmethod
     def load_from_checkpoint(
@@ -420,7 +423,6 @@ class CAPRATrainingModule(nn.Module):
             gene_embeddings=batch["gene_embeddings"],
             gene_mask=batch["gene_mask"],
             features=batch["features"],
-            prediction_noise_seed=batch.get("prediction_noise_seed"),
         )
 
     def _compute_losses(
@@ -429,7 +431,7 @@ class CAPRATrainingModule(nn.Module):
         prediction: torch.Tensor,
         aux: Dict[str, torch.Tensor],
     ) -> Dict[str, torch.Tensor]:
-        """Compute CAPRA's DEG MSE, Pearson distance, and operator regularizer."""
+        """Compute the two supervised mean losses."""
         target = batch["target"]
         deg_mask = batch["deg_mask"]
         deg_denom = deg_mask.sum(dim=1).clamp_min(1.0)
@@ -437,13 +439,11 @@ class CAPRATrainingModule(nn.Module):
         target_delta = target - self.global_control_mean.unsqueeze(0)
         deg_loss = ((((prediction - target) ** 2) * deg_mask).sum(dim=1) / deg_denom).mean()
         pearson_loss = (1.0 - rowwise_masked_pearson(pred_delta, target_delta, deg_mask)).mean()
-        operator_reg = aux["operator_energy"].mean()
-        total_loss = self.deg_weight * deg_loss + self.pearson_weight * pearson_loss + self.operator_reg_weight * operator_reg
+        total_loss = self.deg_weight * deg_loss + self.pearson_weight * pearson_loss
         return {
             "loss": total_loss,
             "deg_loss": deg_loss.detach(),
             "pearson_loss": pearson_loss.detach(),
-            "operator_reg": operator_reg.detach(),
             "top100deg_pearson_distance": pearson_loss.detach(),
             "top100deg_dual_objective": (deg_loss + pearson_loss).detach(),
         }
@@ -462,11 +462,9 @@ class CAPRATrainingModule(nn.Module):
             "gene_mask": batch["gene_mask"].squeeze(0),
             "features": batch["features"].squeeze(0),
         }
-        if "prediction_noise_seed" in batch:
-            model_batch["prediction_noise_seed"] = batch["prediction_noise_seed"].squeeze(0)
         row_count = int(model_batch["control_mean"].shape[0])
         for key, value in list(model_batch.items()):
-            if key in {"control_mean", "control_std", "prediction_noise_seed"}:
+            if key in {"control_mean", "control_std"}:
                 continue
             if value.dim() > 0 and value.shape[0] == 1 and row_count > 1:
                 model_batch[key] = value.expand((row_count,) + tuple(value.shape[1:]))
@@ -488,12 +486,16 @@ class CAPRATrainingModule(nn.Module):
         """Run one cell-level supervised training step."""
         prediction, aux = self(batch)
         losses = self._compute_losses(batch, prediction, aux)
+        distribution, variance, zero = self._distribution_loss(batch, batch_idx, aux['operator_bases'])
+        total = losses['loss'] + .1*distribution
         return {
-            "loss": losses["loss"],
-            "train_loss": losses["loss"].detach(),
+            "loss": total,
+            "train_loss": total.detach(),
+            "train_distribution_loss": distribution.detach(),
+            "train_distribution_variance": variance,
+            "train_zero_probability": zero,
             "train_deg_loss": losses["deg_loss"],
             "train_pearson_loss": losses["pearson_loss"],
-            "train_operator_reg": losses["operator_reg"],
             "train_top100deg_pearson_distance": losses["top100deg_pearson_distance"],
             "train_top100deg_dual_objective": losses["top100deg_dual_objective"],
         }
@@ -505,7 +507,6 @@ class CAPRATrainingModule(nn.Module):
             "val_unseen_loss": losses["loss"].detach(),
             "val_unseen_deg_loss": losses["deg_loss"],
             "val_unseen_pearson_loss": losses["pearson_loss"],
-            "val_unseen_operator_reg": losses["operator_reg"],
             "val_unseen_top100deg_pearson_distance": losses["top100deg_pearson_distance"],
             "val_unseen_top100deg_dual_objective": losses["top100deg_dual_objective"],
         }
@@ -516,20 +517,115 @@ class CAPRATrainingModule(nn.Module):
             "lr": float(self.cfg["train"]["learning_rate"]),
             "weight_decay": float(self.cfg["train"]["weight_decay"]),
         }
+        groups = [dict(params=list(self.model.parameters())),
+                  dict(params=list(self.distribution_head.parameters()), weight_decay=0.)]
         first_parameter = next(self.parameters(), None)
         parameters_on_cuda = first_parameter is not None and first_parameter.device.type == "cuda"
         if parameters_on_cuda:
             gradient_clip_val = float(self.cfg["train"].get("gradient_clip_val", 0.0))
             if gradient_clip_val <= 0.0:
                 try:
-                    return AdamW(self.parameters(), fused=True, **optimizer_kwargs)
+                    return AdamW(groups, fused=True, **optimizer_kwargs)
                 except (TypeError, RuntimeError):
                     pass
             try:
-                return AdamW(self.parameters(), foreach=True, **optimizer_kwargs)
+                return AdamW(groups, foreach=True, **optimizer_kwargs)
             except (TypeError, RuntimeError):
                 pass
-        return AdamW(self.parameters(), **optimizer_kwargs)
+        return AdamW(groups, **optimizer_kwargs)
+
+
+    def _distribution_loss(self, batch, batch_index, bases):
+        """Energy learning updates only the conditional distribution parameters."""
+        key = stable_int_from_text(f"R10-shape|{project_seed(self.cfg)}|{self._shape_epoch}|{batch_index}")
+        rng = np.random.default_rng(key)
+        size, width = len(batch['target']), self._shape_width
+        genes = np.zeros((size, width), np.int64)
+        mask = np.zeros((size, width), np.float64)
+        for row, condition in enumerate(batch['condition']):
+            top, complement = self._shape_panels[str(condition)]
+            count = min(256, len(complement))
+            background = rng.choice(complement, count, replace=False) if count else complement
+            chosen = np.concatenate([top, background])
+            genes[row, :len(chosen)], mask[row, :len(chosen)] = chosen, 1.
+        device = batch['target'].device
+        genes, mask = torch.as_tensor(genes, device=device), torch.as_tensor(mask, device=device)
+        control, std = sample_control_contexts(self, 2*size*4, rng, device)
+        ids = torch.as_tensor(np.tile(np.repeat(np.arange(size), 4), 2), device=device)
+        locations, features = [], []
+        previous = self.model.training
+        self.model.eval()
+        with torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
+            prepared = self.model.prepare_condition(batch, bases)
+            for first in range(0, len(ids), 192):
+                index = ids[first:first+192]
+                mean, feature = self.model.infer_contexts(control[first:first+192], std[first:first+192], prepared, index)
+                locations.append(mean.gather(1, genes[index]))
+                features.append(feature)
+            mean = torch.cat(locations).reshape(2, size, 4, -1).mean(2).detach()
+            feature = torch.cat(features).reshape(2, size, 4, -1).mean(2).detach()
+        self.model.train(previous)
+        with torch.autocast(device_type=device.type, enabled=False):
+            law = self.distribution_head(mean.reshape(-1, width), feature.reshape(-1, feature.shape[-1]), genes.repeat(2, 1))
+            generator = torch.Generator(device=device).manual_seed(key+100003)
+            draws = []
+            for start in [0, size]:
+                current = {k:v[start:start+size] for k,v in law.items()}
+                normal = torch.randn((size, width), dtype=torch.float64, device=device, generator=generator)
+                uniform = torch.rand((size, width), dtype=torch.float64, device=device, generator=generator)
+                shared = torch.randn((size, 4), dtype=torch.float64, device=device, generator=generator)
+                _, gate, active = self.distribution_head.sample(current, normal=normal, uniform_gate=uniform, shared=shared)
+                draws.append((active, current['probability'], gate.double()))
+            target = batch['target'].gather(1, genes).double()
+            loss = _hurdle_energy(*draws[0], *draws[1], target, mask).mean()
+            variance = (law['variance']*mask.repeat(2, 1)).sum()/mask.sum().clamp_min(1.)/2
+            zero = ((1-law['probability'])*mask.repeat(2, 1)).sum()/mask.sum().clamp_min(1.)/2
+        return loss, variance.detach(), zero.detach()
+
+    @torch.no_grad()
+    def predict_condition(self, condition, count, seed, batch_size=192,
+                          control_prediction_mode=None, control_context_k_choices=None,
+                          control_context_mean_local_weight=None):
+        """Draw native zero-atom cells from the J4 averaged conditional mean."""
+        self.eval()
+        device = next(self.parameters()).device
+        options = self.cfg['data']
+        batch = build_prediction_batch(self.assets, condition, count*4, seed,
+            control_prediction_mode or options['control_context_mode'],
+            options['control_context_k_choices'] if control_context_k_choices is None else control_context_k_choices,
+            options['control_context_mean_local_weight'] if control_context_mean_local_weight is None else control_context_mean_local_weight)
+        batch = {k:v.to(device) for k,v in batch.items()}
+        prepared = self.model.prepare_condition(batch)
+        means, features = [], []
+        for first in range(0, count*4, 192):
+            stop = min(first+192, count*4)
+            ids = torch.zeros(stop-first, dtype=torch.long, device=device)
+            mu, feature = self.model.infer_contexts(batch['control_mean'][first:stop], batch['control_std'][first:stop], prepared, ids)
+            means.append(mu)
+            features.append(feature)
+        mean = torch.cat(means).reshape(count, 4, -1).mean(1)
+        features = torch.cat(features).reshape(count, 4, -1).mean(1)
+        width = mean.shape[1]
+        normal, uniform = np.empty((count, width)), np.empty((count, width))
+        shared = np.empty((count, 4))
+        for row in range(count):
+            for name, values in [('normal', normal), ('uniform_gate', uniform), ('shared', shared)]:
+                rng = np.random.default_rng(stable_int_from_text(f'R10-native|{seed}|{condition}|{row}|{name}'))
+                values[row] = rng.random(width) if name=='uniform_gate' else rng.standard_normal(values.shape[1])
+        gene_code = self.distribution_head.gene_projection(self.distribution_head.gene_embeddings)
+        output = np.empty((count, width), np.float32)
+        for first in range(0, count, min(batch_size, 192)):
+            stop = min(first+min(batch_size, 192), count)
+            for gene in range(0, width, 256):
+                end = min(gene+256, width)
+                ids = torch.arange(gene, end, device=device).expand(stop-first, -1)
+                law = self.distribution_head(mean[first:stop, gene:end], features[first:stop], ids, gene_code)
+                value, _, _ = self.distribution_head.sample(law,
+                    normal=torch.as_tensor(normal[first:stop, gene:end], device=device),
+                    uniform_gate=torch.as_tensor(uniform[first:stop, gene:end], device=device),
+                    shared=torch.as_tensor(shared[first:stop], device=device))
+                output[first:stop, gene:end] = value.cpu().numpy().astype(np.float32)
+        return output
 
 
 def train_one_epoch(
@@ -544,9 +640,7 @@ def train_one_epoch(
 ) -> Dict[str, float]:
     """Train the native PyTorch CAPRA module for one epoch."""
     model.train()
-    dataset = getattr(dataloader, "dataset", None)
-    if hasattr(dataset, "set_epoch"):
-        dataset.set_epoch(int(epoch_index))
+    model._shape_epoch = int(epoch_index)
     sums: Dict[str, float] = {}
     weights: Dict[str, float] = {}
     precision = cfg["train"]["precision"]
@@ -554,22 +648,30 @@ def train_one_epoch(
     for batch_idx, batch in _limited_batches(dataloader, cfg["train"]["limit_train_batches"]):
         batch = _move_batch_to_device(batch, device)
         batch_size = int(batch["target"].shape[0])
-        optimizer.zero_grad(set_to_none=True)
-        with _autocast_context(device, precision):
-            outputs = model.training_step(batch, batch_idx)
-            loss = outputs["loss"]
-        if scaler.is_enabled():
-            scaler.scale(loss).backward()
-            if gradient_clip_val > 0.0:
+        cpu_rng = torch.get_rng_state()
+        gpu_rng = torch.cuda.get_rng_state(device) if device.type == 'cuda' else None
+        for replay in [False, True]:
+            optimizer.zero_grad(set_to_none=True)
+            context = torch.autocast(device_type=device.type, enabled=False) if replay else _autocast_context(device, precision)
+            with context:
+                outputs = model.training_step(batch, batch_idx)
+            scaled = scaler.is_enabled() and not replay
+            (scaler.scale(outputs['loss']) if scaled else outputs['loss']).backward()
+            if scaled:
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), gradient_clip_val)
-            scaler.step(optimizer)
-            scaler.update()
-        else:
-            loss.backward()
-            if gradient_clip_val > 0.0:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), gradient_clip_val)
-            optimizer.step()
+            finite = torch.isfinite(outputs['loss']) & torch.stack([torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None]).all()
+            if bool(finite):
+                if gradient_clip_val > 0:
+                    torch.nn.utils.clip_grad_norm_(model.model.parameters(), gradient_clip_val)
+                    torch.nn.utils.clip_grad_norm_(model.distribution_head.parameters(), gradient_clip_val)
+                (scaler.step(optimizer) if scaled else optimizer.step())
+                if scaler.is_enabled():
+                    scaler.update(new_scale=scaler.get_scale()*.5 if replay else None)
+                break
+            if replay or device.type != 'cuda':
+                raise FloatingPointError('Nonfinite loss or gradient in full precision')
+            torch.set_rng_state(cpu_rng)
+            torch.cuda.set_rng_state(gpu_rng, device)
         _accumulate_metrics(sums, weights, outputs, weight=batch_size)
     return _finalize_metrics(sums, weights)
 
@@ -610,17 +712,16 @@ def build_capra_config(
     eval_batch_size: int = 2048,
     num_workers: int = 8,
     pin_memory: bool = True,
-    knn_topk: int = 5,
-    knn_temperature: float = 12.0,
+    knn_topk: int = 10,
+    knn_temperature: float = 7.0,
     latent_dim: int = 288,
     gene_hidden_dim: int = 288,
     prior_hidden_dim: int = 128,
     operator_hidden_dim: int = 288,
-    operator_rank: int = 10,
+    operator_rank: int = 32,
     dropout: float = 0.12,
     deg_weight: float = 1.0,
     pearson_weight: float = 0.60,
-    operator_reg_weight: float = 0.025,
     accelerator: str = "auto",
     devices: int | str = 1,
     precision: str | int = "16-mixed",
@@ -684,7 +785,7 @@ def build_capra_config(
         "loss": {
             "deg_weight": float(deg_weight),
             "pearson_weight": float(pearson_weight),
-            "operator_reg_weight": float(operator_reg_weight),
+            "distribution_weight": 0.1,
         },
         "train": {
             "accelerator": accelerator,
@@ -721,8 +822,8 @@ def fit_capra(cfg: Dict[str, Any], assets: Any) -> Dict[str, Any]:
 
     dataloaders = build_dataloaders(assets, cfg)
     run_dir = Path(cfg["paths"]["results_root"]).resolve() / cfg["project"]["output_name"]
-    checkpoint_dir = ensure_dir(run_dir / "checkpoints")
-    metrics_csv = run_dir / "logs" / "metrics.csv"
+    checkpoint_dir = ensure_dir(run_dir)
+    metrics_csv = run_dir / "metrics.csv"
 
     device = resolve_capra_device(cfg)
     model = CAPRATrainingModule(cfg=cfg, assets=assets).to(device)
@@ -844,9 +945,9 @@ def fit_capra(cfg: Dict[str, Any], assets: Any) -> Dict[str, Any]:
     metrics_payload = {
         "study_name": cfg["project"].get("study_name", "capra_study"),
         "seed": project_seed(cfg),
-        "seed_policy": "unified_run_seed_v1",
+        "seed_policy": "shared_initialization_and_sampling",
         "method_name": cfg["run"]["method_name"],
-        "deg_policy": DEG_POLICY_TAG,
+        "deg_policy": "train_validation_top100",
         "fast_dev_run": bool(cfg["train"]["fast_dev_run"]),
         "fit_skipped": False,
         "training_backend": "native_pytorch",
@@ -873,11 +974,12 @@ def fit_capra(cfg: Dict[str, Any], assets: Any) -> Dict[str, Any]:
         "loss_config": {
             "deg_weight": cfg["loss"].get("deg_weight", 1.0),
             "pearson_weight": cfg["loss"].get("pearson_weight", 0.60),
-            "operator_reg_weight": cfg["loss"].get("operator_reg_weight", 0.025),
+            "distribution_weight": 0.1,
         },
         "val_metrics": metrics,
     }
-    save_json(run_dir / "metrics.json", metrics_payload)
+    if cfg["train"].get("write_metrics_json", True):
+        save_json(run_dir / "metrics.json", metrics_payload)
     return {
         "model": model,
         "assets": assets,

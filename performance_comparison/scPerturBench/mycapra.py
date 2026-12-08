@@ -150,19 +150,14 @@ def trainModel(DataSet, seed):
         condition_key="condition",
         perturbation_key="perturbation",
     )
-    capra_data.harmonize_perturbation_metadata()
-    capra_data.register_evaluation_partitions(split_dict=splits)
-    capra_data.estimate_trainval_deg_reference(method="t-test")
-    capra_data.build_control_relative_training_state(
-        topk_deg=100,
-        knn_topk=5,
-        knn_temperature=12.0,
-        deg_method="t-test",
-    )
+    capra_data.setup()
+    capra_data.split(split_dict=splits)
+    capra_data.compute_deg(method="t-test")
+    capra_data.prepare()
 
     workspace_root = CAPRA_WORKSPACE_ROOT / f"capra_{DataSet}_seed{split_seed}"
     capra_model = CAPRA(capra_data)
-    capra_model.fit_capra_response_operator(
+    capra_model.train(
         output_dir=str(workspace_root / "src" / "results"),
         run_name=f"capra_response_operator_seed{split_seed}",
         n_epochs=80,
@@ -176,7 +171,7 @@ def trainModel(DataSet, seed):
         weight_decay=1e-4,
     )
 
-    pred_dict = capra_model.generate_counterfactual_profiles(
+    pred_dict = capra_model.predict(
         pert_list=splits["test"],
         n_pred=500,
     )

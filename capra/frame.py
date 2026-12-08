@@ -7,9 +7,12 @@ live under `models/`, and native PyTorch training internals live in `training.py
 
 from __future__ import annotations
 
+import json
+import os
 import pickle
 import warnings
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Dict, Iterable, List
 
 import anndata as ad
@@ -19,7 +22,7 @@ import scanpy as sc
 import torch
 from scipy import sparse
 
-from data_utils import build_prediction_batch, load_condition_dataset_from_adata
+from data_utils import load_condition_dataset_from_adata
 from training import (
     CAPRATrainingModule,
     DEFAULT_CONTROL_CONTEXT_MODE,
@@ -369,7 +372,7 @@ class CAPRAData:
         )
         return self
 
-    def harmonize_perturbation_metadata(self, *, copy: bool = True) -> "CAPRAData":
+    def setup(self, *, copy: bool = True) -> "CAPRAData":
         """Create CAPRA's canonical condition and perturbation metadata."""
         if self.adata is None:
             raise ValueError("adata is not set")
@@ -392,7 +395,7 @@ class CAPRAData:
         self.adata = adata
         return self
 
-    def register_evaluation_partitions(
+    def split(
         self,
         *,
         split_dict: Dict[str, List[str]] | None = None,
@@ -413,7 +416,7 @@ class CAPRAData:
         if self.adata is None:
             raise ValueError("adata is not set")
         if "condition" not in self.adata.obs or "perturbation" not in self.adata.obs:
-            self.harmonize_perturbation_metadata(copy=False)
+            self.setup(copy=False)
 
         control_mask = self.adata.obs["perturbation"].astype(str).map(canonical_condition_name) == "control"
         self.split_payload = split_anndata_train_val_test(
@@ -468,7 +471,7 @@ class CAPRAData:
         if self.adata is None:
             raise ValueError("adata is not set")
         if self.split_payload is None or self.splits is None:
-            self.register_evaluation_partitions(split_ratio=(0.8, 0.1, 0.1), random_state=0)
+            self.split(split_ratio=(0.8, 0.1, 0.1), random_state=0)
         if conditions is None:
             conditions = self.splits["train"] + self.splits["val"]
         self.deg_frames_by_condition = compute_differential_expression_table(
@@ -481,7 +484,7 @@ class CAPRAData:
         )
         return self
 
-    def estimate_trainval_deg_reference(
+    def compute_deg(
         self,
         *,
         source_adata: ad.AnnData | None = None,
@@ -494,14 +497,14 @@ class CAPRAData:
         if self.adata is None and source_adata is None:
             raise ValueError("adata is not set")
         if self.split_payload is None or self.splits is None:
-            self.register_evaluation_partitions(split_ratio=(0.8, 0.1, 0.1), random_state=0)
+            self.split(split_ratio=(0.8, 0.1, 0.1), random_state=0)
 
         target_adata = source_adata if source_adata is not None else self.split_payload["train_val_adata"]
         if source_adata is None:
             if condition_column not in target_adata.obs and (
                 "condition" not in target_adata.obs or "perturbation" not in target_adata.obs
             ):
-                self.harmonize_perturbation_metadata(copy=False)
+                self.setup(copy=False)
                 target_adata = self.split_payload["train_val_adata"]
         elif condition_column not in target_adata.obs and (
             "condition" not in target_adata.obs or "perturbation" not in target_adata.obs
@@ -542,13 +545,13 @@ class CAPRAData:
         )
         return self
 
-    def build_control_relative_training_state(
+    def prepare(
         self,
         *,
         study_name: str | None = None,
         topk_deg: int = 100,
-        knn_topk: int = 5,
-        knn_temperature: float = 12.0,
+        knn_topk: int = 10,
+        knn_temperature: float = 7.0,
         deg_frames_by_condition: Dict[str, pd.DataFrame] | None = None,
         deg_pickle_path: str | Path | None = None,
         deg_method: str = "t-test",
@@ -559,7 +562,7 @@ class CAPRAData:
         if self.embedding_table is None:
             raise ValueError("embedding_table is not set")
         if self.split_payload is None or self.splits is None:
-            self.register_evaluation_partitions(split_ratio=(0.8, 0.1, 0.1), random_state=0)
+            self.split(split_ratio=(0.8, 0.1, 0.1), random_state=0)
 
         if study_name is not None:
             self.study_name = str(study_name)
@@ -572,7 +575,7 @@ class CAPRAData:
 
         deg_frames = self.deg_frames_by_condition
         if deg_frames is None:
-            self.estimate_trainval_deg_reference(method=deg_method)
+            self.compute_deg(method=deg_method)
             deg_frames = self.deg_frames_by_condition
 
         self.assets = load_condition_dataset_from_adata(
@@ -591,7 +594,7 @@ class CAPRAData:
 def build_capra_data(*args, **kwargs) -> CAPRAData:
     """Construct a `CAPRAData` object and immediately harmonize metadata."""
     data = CAPRAData(*args, **kwargs)
-    data.harmonize_perturbation_metadata()
+    data.setup()
     return data
 
 
@@ -615,35 +618,10 @@ def _enable_torch_runtime(*, allow_tf32: bool) -> None:
         torch.backends.cudnn.allow_tf32 = bool(allow_tf32)
 
 
-def _materialize_prediction_slice(
-    batch: Dict[str, torch.Tensor],
-    *,
-    start: int,
-    end: int,
-    device: torch.device,
-) -> Dict[str, torch.Tensor]:
-    """Move one slice of a prediction batch to the target device.
-
-    Condition-level tensors with a leading singleton dimension are expanded to
-    match the requested row count, while sampled control tensors are sliced.
-    """
-    row_count = int(end - start)
-    materialized: Dict[str, torch.Tensor] = {}
-    for key, value in batch.items():
-        if key in {"control_mean", "control_std", "prediction_noise_seed"}:
-            materialized[key] = value[start:end].to(device, non_blocking=True)
-        elif value.shape[0] == 1:
-            materialized[key] = value.to(device, non_blocking=True).expand((row_count,) + tuple(value.shape[1:]))
-        elif start == 0 and value.shape[0] == row_count:
-            materialized[key] = value.to(device, non_blocking=True)
-        else:
-            materialized[key] = value[start:end].to(device, non_blocking=True)
-    return materialized
-
-
 def _asset_build_kwargs_from_cfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Extract asset-construction knobs from a CAPRA config."""
     data_cfg = cfg.get("data", {})
+    # New configs store both KNN settings. Missing keys keep legacy checkpoint behavior.
     return {
         "topk_deg": int(data_cfg.get("topk_deg", 100)),
         "knn_topk": int(data_cfg.get("knn_topk", 5)),
@@ -658,7 +636,7 @@ def _validate_assets_match_cfg(assets: Any, cfg: Dict[str, Any], *, context: str
     if not isinstance(actual, dict):
         raise ValueError(
             f"{context}: prebuilt CAPRA assets do not record asset_config; "
-            "rebuild the assets with build_control_relative_training_state()"
+            "rebuild the assets with prepare()"
         )
 
     mismatches = []
@@ -691,6 +669,64 @@ def _current_model_device(module: torch.nn.Module) -> torch.device:
         return torch.device("cpu")
 
 
+def _record_anchor_donors(
+    path: Path, condition: str, targets: list[tuple[str, list[tuple[str, float, float]]]],
+) -> None:
+    """Update the anchor report after one perturbation prediction."""
+    from fcntl import LOCK_EX, flock
+
+    title = f"Perturbation {json.dumps(condition, ensure_ascii=False)}\n"
+    slots = []
+    for slot, (target, donors) in enumerate(targets, 1):
+        support = "No training response available"
+        if donors:
+            support = "Exact support" if donors[0][0] == target else "KNN-retrieved support"
+        donor_lines = ",\n".join(
+            f"      {json.dumps(donor, ensure_ascii=False)}: {json.dumps([similarity, weight], allow_nan=False)}"
+            for donor, similarity, weight in donors
+        )
+        donor_dict = "{\n" + donor_lines + "\n    }" if donors else "{}"
+        slots.append(
+            f'  "Slot {slot}": {{\n'
+            f'    "Query gene": {json.dumps(target, ensure_ascii=False)},\n'
+            f'    "Support source": "{support}",\n'
+            f'    "Training perturbations": {donor_dict}\n'
+            "  }"
+        )
+    block = (
+        title
+        + "# Training perturbation values [GenePT cosine similarity, Normalized retrieval weight]\n"
+        + "{\n" + ",\n".join(slots) + "\n}"
+    )
+    header = (
+        "# CAPRA response anchor support by perturbation\n"
+        "# Exact support uses the query gene's measured single-gene response. "
+        "Cosine similarity and normalized retrieval weight are recorded as 1.\n"
+        "# KNN-retrieved support reports GenePT cosine similarity and the normalized retrieval "
+        "weight within the query gene's slot."
+    )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        flock(directory, LOCK_EX)
+        sections = path.read_text(encoding="utf-8").rstrip("\n").split("\n\n") if path.exists() else [header]
+        if sections[0] != header:
+            raise ValueError(f"Unexpected anchor summary format in {path}")
+        sections = [section for section in sections if not section.startswith(title)]
+        sections.append(block)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            temporary_path = Path(handle.name)
+            try:
+                handle.write("\n\n".join(sections) + "\n")
+                handle.close()
+                temporary_path.replace(path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+    finally:
+        os.close(directory)
+
+
 class CAPRA:
     """Train and apply the CAPRA perturbation model."""
 
@@ -700,7 +736,7 @@ class CAPRA:
         self.fitted: Dict[str, Any] | None = None
         self.predictions: Dict[str, np.ndarray] | None = None
 
-    def fit_capra_response_operator(
+    def train(
         self,
         data: CAPRAData | None = None,
         *,
@@ -722,7 +758,7 @@ class CAPRA:
         if data is not None:
             self.data = data
         if self.data is None:
-            raise ValueError("fit_capra_response_operator requires a CAPRAData object")
+            raise ValueError("train requires a CAPRAData object")
 
         results_root = Path(output_dir).expanduser().resolve() if output_dir is not None else None
         cfg = build_capra_config(
@@ -742,15 +778,15 @@ class CAPRA:
         )
         _apply_overrides(cfg, config_overrides)
         if self.data.assets is None:
-            self.data.build_control_relative_training_state(**_asset_build_kwargs_from_cfg(cfg))
+            self.data.prepare(**_asset_build_kwargs_from_cfg(cfg))
         else:
-            _validate_assets_match_cfg(self.data.assets, cfg, context="fit_capra_response_operator")
+            _validate_assets_match_cfg(self.data.assets, cfg, context="train")
         set_seed(project_seed(cfg))
         _enable_torch_runtime(allow_tf32=bool(cfg["train"].get("allow_tf32", True)))
         self.fitted = fit_capra(cfg, assets=self.data.assets)
         return self
 
-    def load_capra_response_operator(
+    def load(
         self,
         checkpoint_path: str | Path,
         data: CAPRAData | None = None,
@@ -777,7 +813,7 @@ class CAPRA:
         if data is not None:
             self.data = data
         if self.data is None:
-            raise ValueError("load_capra_response_operator requires a CAPRAData object")
+            raise ValueError("load requires a CAPRAData object")
         checkpoint = Path(checkpoint_path).expanduser().resolve()
         checkpoint_cfg = load_capra_checkpoint_config(checkpoint)
 
@@ -799,12 +835,12 @@ class CAPRA:
         )
         _apply_overrides(cfg, config_overrides)
         if self.data.assets is None:
-            self.data.build_control_relative_training_state(**_asset_build_kwargs_from_cfg(checkpoint_cfg))
+            self.data.prepare(**_asset_build_kwargs_from_cfg(checkpoint_cfg))
         else:
             _validate_assets_match_cfg(
                 self.data.assets,
                 checkpoint_cfg,
-                context="load_capra_response_operator",
+                context="load",
             )
         _enable_torch_runtime(allow_tf32=bool(cfg["train"].get("allow_tf32", True)))
         model = CAPRATrainingModule.load_from_checkpoint(str(checkpoint), assets=self.data.assets)
@@ -822,7 +858,7 @@ class CAPRA:
         }
         return self
 
-    def generate_counterfactual_profiles(
+    def predict(
         self,
         pert_list: List[str] | None = None,
         *,
@@ -833,10 +869,11 @@ class CAPRA:
         control_prediction_mode: str | None = None,
         control_context_k_choices: Any | None = None,
         control_context_mean_local_weight: float | None = None,
+        anchor_summary_path: str | Path | None = None,
     ) -> Dict[str, np.ndarray]:
-        """Generate CAPRA counterfactual expression profiles."""
+        """Generate expression profiles and optionally report anchor donor support."""
         if self.fitted is None or self.data is None or self.data.assets is None:
-            raise ValueError("generate_counterfactual_profiles requires a trained model")
+            raise ValueError("predict requires a trained model")
 
         cfg = self.fitted["model"].cfg
         if sampling_state is None:
@@ -859,86 +896,31 @@ class CAPRA:
             conditions = list(pert_list)
         conditions = [canonical_condition_name(condition) for condition in conditions]
 
-        device = torch.device(device) if device is not None else _current_model_device(self.fitted["model"].model)
-        predictor = self.fitted["model"].model.to(device)
-        predictor.eval()
-        predictions: Dict[str, np.ndarray] = {}
-        chunk_entries: list[tuple[str, int, int, Dict[str, torch.Tensor]]] = []
-        chunk_rows = 0
-
-        def flush_chunk() -> None:
-            """Run one accumulated prediction chunk and append outputs by condition."""
-            nonlocal chunk_entries, chunk_rows
-            if not chunk_entries:
-                return
-            mega_inputs: Dict[str, list[torch.Tensor]] = {}
-            chunk_meta: list[tuple[str, int]] = []
-            for condition, start, end, batch in chunk_entries:
-                materialized = _materialize_prediction_slice(batch, start=start, end=end, device=device)
-                for key, value in materialized.items():
-                    mega_inputs.setdefault(key, []).append(value)
-                chunk_meta.append((condition, int(end - start)))
-
-            mega_batch = {key: torch.cat(value, dim=0) for key, value in mega_inputs.items()}
-            pred, _ = predictor(
-                control_mean=mega_batch["control_mean"],
-                control_std=mega_batch["control_std"],
-                single_prior_deltas=mega_batch["single_prior_deltas"],
-                single_prior_stats=mega_batch["single_prior_stats"],
-                gene_embeddings=mega_batch["gene_embeddings"],
-                gene_mask=mega_batch["gene_mask"],
-                features=mega_batch["features"],
-                prediction_noise_seed=mega_batch.get("prediction_noise_seed"),
+        device = torch.device(device) if device is not None else _current_model_device(self.fitted['model'])
+        module = self.fitted['model'].to(device).eval()
+        summary_path = Path(anchor_summary_path) if anchor_summary_path is not None else None
+        predictions = {}
+        for condition in conditions:
+            predictions[condition] = module.predict_condition(
+                condition, n_pred, int(sampling_state), batch_size,
+                control_prediction_mode, control_context_k_choices,
+                control_context_mean_local_weight,
             )
-            pred_cpu = pred.detach().cpu().numpy()
-            offset = 0
-            for condition, size in chunk_meta:
-                chunk_prediction = pred_cpu[offset : offset + size]
-                if condition in predictions:
-                    predictions[condition] = np.concatenate([predictions[condition], chunk_prediction], axis=0)
-                else:
-                    predictions[condition] = chunk_prediction
-                offset += size
-            chunk_entries = []
-            chunk_rows = 0
-
-        with torch.inference_mode():
-            for condition in conditions:
-                batch = build_prediction_batch(
-                    assets=self.data.assets,
-                    condition=condition,
-                    n_pred=int(n_pred),
-                    seed=int(sampling_state),
-                    control_prediction_mode=control_prediction_mode,
-                    control_context_k_choices=control_context_k_choices,
-                    control_context_mean_local_weight=control_context_mean_local_weight,
-                )
-                condition_rows = int(batch["control_mean"].shape[0])
-                if condition_rows > batch_size:
-                    flush_chunk()
-                    for start in range(0, condition_rows, batch_size):
-                        end = min(condition_rows, start + batch_size)
-                        chunk_entries = [(condition, start, end, batch)]
-                        chunk_rows = end - start
-                        flush_chunk()
-                    continue
-                if chunk_entries and chunk_rows + condition_rows > batch_size:
-                    flush_chunk()
-                chunk_entries.append((condition, 0, condition_rows, batch))
-                chunk_rows += condition_rows
-            flush_chunk()
+            if summary_path is not None and condition != "control":
+                targets = module.assets.condition_priors[condition]["anchor_donors"]
+                _record_anchor_donors(summary_path, condition, targets)
 
         self.predictions = predictions
         return predictions
 
-    def plot_training_metric(self, metric: str = "val_unseen_loss", *, ax=None):
+    def plot(self, metric: str = "val_unseen_loss", *, ax=None):
         """Plot one metric from the native PyTorch training CSV for this run."""
         if self.fitted is None:
             raise ValueError("CAPRA.plot requires a trained model")
         import matplotlib.pyplot as plt
 
         run_dir = Path(self.fitted["run_dir"])
-        metric_file = run_dir / "logs" / "metrics.csv"
+        metric_file = run_dir / "metrics.csv"
         if not metric_file.exists():
             raise FileNotFoundError(f"no CAPRA metrics.csv found under {run_dir}")
 
