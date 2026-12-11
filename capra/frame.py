@@ -870,8 +870,12 @@ class CAPRA:
         control_context_k_choices: Any | None = None,
         control_context_mean_local_weight: float | None = None,
         anchor_summary_path: str | Path | None = None,
+        distribution_decoder: bool = True,
     ) -> Dict[str, np.ndarray]:
-        """Generate expression profiles and optionally report anchor donor support."""
+        """Generate expression profiles and optionally report anchor donor support.
+
+        Set distribution_decoder=False to return the J4 conditional means.
+        """
         if self.fitted is None or self.data is None or self.data.assets is None:
             raise ValueError("predict requires a trained model")
 
@@ -905,6 +909,7 @@ class CAPRA:
                 condition, n_pred, int(sampling_state), batch_size,
                 control_prediction_mode, control_context_k_choices,
                 control_context_mean_local_weight,
+                distribution_decoder=distribution_decoder,
             )
             if summary_path is not None and condition != "control":
                 targets = module.assets.condition_priors[condition]["anchor_donors"]

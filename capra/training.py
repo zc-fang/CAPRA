@@ -585,8 +585,8 @@ class CAPRATrainingModule(nn.Module):
     @torch.no_grad()
     def predict_condition(self, condition, count, seed, batch_size=192,
                           control_prediction_mode=None, control_context_k_choices=None,
-                          control_context_mean_local_weight=None):
-        """Draw native zero-atom cells from the J4 averaged conditional mean."""
+                          control_context_mean_local_weight=None, *, distribution_decoder: bool = True):
+        """Return J4 conditional means or sample native zero-atom cells from them."""
         self.eval()
         device = next(self.parameters()).device
         options = self.cfg['data']
@@ -604,6 +604,8 @@ class CAPRATrainingModule(nn.Module):
             means.append(mu)
             features.append(feature)
         mean = torch.cat(means).reshape(count, 4, -1).mean(1)
+        if not distribution_decoder:
+            return mean.cpu().numpy().astype(np.float32)
         features = torch.cat(features).reshape(count, 4, -1).mean(1)
         width = mean.shape[1]
         normal, uniform = np.empty((count, width)), np.empty((count, width))

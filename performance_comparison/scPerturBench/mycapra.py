@@ -174,6 +174,7 @@ def trainModel(DataSet, seed):
     pred_dict = capra_model.predict(
         pert_list=splits["test"],
         n_pred=500,
+        distribution_decoder=True,
     )
 
     adata_list = []

@@ -67,6 +67,7 @@ model.train(
 predictions = model.predict(
     pert_list=data.splits["test"][:3], n_pred=100,
     anchor_summary_path=Path("results") / "anchor.txt",
+    distribution_decoder=True,
 )
 ```
 
