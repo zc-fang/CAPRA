@@ -187,7 +187,7 @@ def f_calPerfor(X):
 def ff_calPerfor(DataSet, condition_column = 'perturbation', control_tag = 'control'):
     mylist_parameter = []
     print (DataSet)
-    fileout = RESULTS_ROOT / DataSet / "lm.performance.tsv"
+    fileout = RESULTS_ROOT / DataSet / "performance.tsv"
     for seed in seeds:
         for method in methods:
             filein = prediction_path(DataSet, method, seed)
@@ -207,7 +207,7 @@ def ff_calPerfor(DataSet, condition_column = 'perturbation', control_tag = 'cont
 doSubSample = True
 control_list = ['control', 'MCF7_control_1.0', 'A549_control_1.0', 'K562_control_1.0']
 seeds = [1, 2, 3, 4, 5]
-methods= ['linearModel']
+methods = ['scGPT', 'GEARS', 'GenePert', 'scouter', 'capra', 'linearModel']
 
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
 CombPertDataSets = ['Norman', 'Wessels', 'Schmidt', "Replogle_exp6"]

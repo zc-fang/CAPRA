@@ -22,11 +22,11 @@ python performance_comparison/calDEG_genetic.py
 
 ### Mean response and distribution metrics
 
-`calPerformance_genetic.py` requires `pertpy` and evaluates `linearModel` by default. To evaluate CAPRA, set `methods = ['capra']` at the end of the script.
-
 ```bash
 python performance_comparison/calPerformance_genetic.py
 ```
+
+The script uses `pertpy` and writes scores to `performance.tsv` for each dataset.
 
 ---
 
