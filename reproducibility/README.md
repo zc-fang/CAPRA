@@ -26,10 +26,15 @@ data/
 │           ├── perturb_processed.h5ad
 │           └── splits/
 │               ├── train_simulation_1_0.8.pkl
+│               ├── train_simulation_1_0.8_subgroup.pkl
 │               ├── train_simulation_2_0.8.pkl
+│               ├── train_simulation_2_0.8_subgroup.pkl
 │               ├── train_simulation_3_0.8.pkl
+│               ├── train_simulation_3_0.8_subgroup.pkl
 │               ├── train_simulation_4_0.8.pkl
-│               └── train_simulation_5_0.8.pkl
+│               ├── train_simulation_4_0.8_subgroup.pkl
+│               ├── train_simulation_5_0.8.pkl
+│               └── train_simulation_5_0.8_subgroup.pkl
 └── gene_embedding/
     └── processed/
         └── genept_embeddings.pkl
