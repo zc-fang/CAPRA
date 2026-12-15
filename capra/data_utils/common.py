@@ -442,7 +442,7 @@ def _weighted_average(vectors: List[np.ndarray], weights: np.ndarray) -> tuple[n
 
 
 def _genept_knn_similarity(query: np.ndarray, bank_matrix: np.ndarray) -> np.ndarray:
-    """Compute GenePT KNN similarities under CAPRA's local replay thread limit."""
+    """Compute GenePT cosine similarities with a fixed thread limit."""
     with threadpool_limits(limits=CAPRA_KNN_THREAD_LIMIT):
         return cosine_similarity(query, bank_matrix)[0].astype(np.float32)
 
