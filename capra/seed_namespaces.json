@@ -1,9 +1,0 @@
-{
-  "version": 1,
-  "description": "These original stream labels are part of the BLAKE2b input. Keep them unchanged to reproduce existing experiments.",
-  "namespaces": {
-    "initialization": "R11-SD-init",
-    "training_sampling": "R10-shape",
-    "cell_sampling": "R10-native"
-  }
-}
