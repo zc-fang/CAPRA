@@ -1,4 +1,4 @@
-# CAPRA benchmark
+# Reproducing the CAPRA benchmark
 
 We evaluate CAPRA on 13 datasets with 5 splits each using the [scPerturBench](https://github.com/bm2-lab/scPerturBench) protocol.
 
@@ -7,7 +7,7 @@ Download the [datasets and GenePT embeddings](../README.md#data-collection) and 
 ## Run CAPRA
 
 ```bash
-python performance_comparison/scPerturBench/mycapra.py
+python reproducibility/scPerturBench/mycapra.py
 ```
 
 ## Evaluate predictions
@@ -15,7 +15,7 @@ python performance_comparison/scPerturBench/mycapra.py
 ### Common-DEGs
 
 ```bash
-python performance_comparison/calDEG_genetic.py
+python reproducibility/calDEG_genetic.py
 ```
 
 `common_DEGs.tsv` reports the number of genes shared by the predicted and observed Top-*k* lists for *k* = 10, 20, 50, 100 and 200.
@@ -23,7 +23,7 @@ python performance_comparison/calDEG_genetic.py
 ### Mean response and distribution metrics
 
 ```bash
-python performance_comparison/calPerformance_genetic.py
+python reproducibility/calPerformance_genetic.py
 ```
 
 The script uses `pertpy` and writes scores to `performance.tsv` for each dataset.
