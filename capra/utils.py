@@ -72,25 +72,29 @@ def split_condition_genes(condition: str) -> List[str]:
     return [] if canonical == "control" else canonical.split("+")
 
 
-def stable_int_from_text(text: str) -> int:
-    """Map text to a deterministic 32-bit seed component with BLAKE2b."""
-    digest = hashlib.blake2b(str(text).encode("utf-8"), digest_size=4).digest()
+def _seed_from_bytes(key: bytes) -> int:
+    digest = hashlib.blake2b(key, digest_size=4).digest()
     return int.from_bytes(digest, byteorder="little", signed=False)
 
 
-# These prefixes are part of the original hash inputs. Keep them fixed to
-# reproduce model initialization, training batches and sampled cells.
+def stable_int_from_text(text: str) -> int:
+    """Map text to a deterministic 32-bit seed component with BLAKE2b."""
+    return _seed_from_bytes(str(text).encode("utf-8"))
+
+
+# Original UTF-8 stream labels from bc3fe6b, stored as hex. Changing these
+# bytes or the field separator changes the seeds for existing experiments.
 _SEED_PREFIXES = {
-    "training_sampling": "R10-shape",
-    "cell_sampling": "R10-native",
-    "initialization": "R11-SD-init",
+    "training_sampling": bytes.fromhex("5231302d7368617065"),
+    "cell_sampling": bytes.fromhex("5231302d6e6174697665"),
+    "initialization": bytes.fromhex("5231312d53442d696e6974"),
 }
 
 
 def derive_seed(stream: str, *fields: object) -> int:
     """Derive a seed from a named random stream and its ordered fields."""
-    key = "|".join((_SEED_PREFIXES[stream], *(f"{field}" for field in fields)))
-    return stable_int_from_text(key)
+    encoded = (f"{field}".encode("utf-8") for field in fields)
+    return _seed_from_bytes(b"|".join((_SEED_PREFIXES[stream], *encoded)))
 
 
 def _unique_canonical_conditions(conditions: List[str]) -> List[str]:
