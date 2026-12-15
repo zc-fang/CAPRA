@@ -72,29 +72,37 @@ def split_condition_genes(condition: str) -> List[str]:
     return [] if canonical == "control" else canonical.split("+")
 
 
-def _seed_from_bytes(key: bytes) -> int:
-    digest = hashlib.blake2b(key, digest_size=4).digest()
+def stable_int_from_text(text: str) -> int:
+    """Map text to a deterministic 32-bit seed component with BLAKE2b."""
+    digest = hashlib.blake2b(str(text).encode("utf-8"), digest_size=4).digest()
     return int.from_bytes(digest, byteorder="little", signed=False)
 
 
-def stable_int_from_text(text: str) -> int:
-    """Map text to a deterministic 32-bit seed component with BLAKE2b."""
-    return _seed_from_bytes(str(text).encode("utf-8"))
+def _load_seed_namespaces() -> Dict[str, str]:
+    """Load the fixed stream labels used to reproduce existing experiments."""
+    path = Path(__file__).resolve().with_name("seed_namespaces.json")
+    with path.open(encoding="utf-8") as handle:
+        config = json.load(handle)
+    if config.get("version") != 1:
+        raise ValueError(f"Unsupported seed namespace version in {path}")
+    namespaces = config.get("namespaces")
+    required = {"initialization", "training_sampling", "cell_sampling"}
+    if not isinstance(namespaces, dict) or namespaces.keys() != required:
+        raise ValueError(f"Invalid random stream names in {path}")
+    labels = namespaces.values()
+    if not all(isinstance(label, str) and label for label in labels) or len(set(labels)) != len(required):
+        raise ValueError(f"Expected distinct, nonempty seed labels in {path}")
+    return namespaces
 
 
-# Original UTF-8 stream labels from bc3fe6b, stored as hex. Changing these
-# bytes or the field separator changes the seeds for existing experiments.
-_SEED_PREFIXES = {
-    "training_sampling": bytes.fromhex("5231302d7368617065"),
-    "cell_sampling": bytes.fromhex("5231302d6e6174697665"),
-    "initialization": bytes.fromhex("5231312d53442d696e6974"),
-}
+_SEED_NAMESPACES = _load_seed_namespaces()
 
 
 def derive_seed(stream: str, *fields: object) -> int:
     """Derive a seed from a named random stream and its ordered fields."""
-    encoded = (f"{field}".encode("utf-8") for field in fields)
-    return _seed_from_bytes(b"|".join((_SEED_PREFIXES[stream], *encoded)))
+    prefix = _SEED_NAMESPACES[stream]
+    key = "|".join((prefix, *(f"{field}" for field in fields)))
+    return stable_int_from_text(key)
 
 
 def _unique_canonical_conditions(conditions: List[str]) -> List[str]:
