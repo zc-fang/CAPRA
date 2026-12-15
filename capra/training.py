@@ -15,7 +15,7 @@ from torch.optim import AdamW
 from data_utils import build_dataloaders, build_prediction_batch
 from data_utils.common import calculate_train_statistics, sample_control_contexts
 from models.capra import CAPRAModel, DistributionHead
-from utils import ensure_dir, rowwise_masked_pearson, save_json, stable_int_from_text
+from utils import derive_seed, ensure_dir, rowwise_masked_pearson, save_json
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -537,7 +537,7 @@ class CAPRATrainingModule(nn.Module):
 
     def _distribution_loss(self, batch, batch_index, bases):
         """Energy learning updates only the conditional distribution parameters."""
-        key = stable_int_from_text(f"R10-shape|{project_seed(self.cfg)}|{self._shape_epoch}|{batch_index}")
+        key = derive_seed("training_sampling", project_seed(self.cfg), self._shape_epoch, batch_index)
         rng = np.random.default_rng(key)
         size, width = len(batch['target']), self._shape_width
         genes = np.zeros((size, width), np.int64)
@@ -612,7 +612,7 @@ class CAPRATrainingModule(nn.Module):
         shared = np.empty((count, 4))
         for row in range(count):
             for name, values in [('normal', normal), ('uniform_gate', uniform), ('shared', shared)]:
-                rng = np.random.default_rng(stable_int_from_text(f'R10-native|{seed}|{condition}|{row}|{name}'))
+                rng = np.random.default_rng(derive_seed("cell_sampling", seed, condition, row, name))
                 values[row] = rng.random(width) if name=='uniform_gate' else rng.standard_normal(values.shape[1])
         gene_code = self.distribution_head.gene_projection(self.distribution_head.gene_embeddings)
         output = np.empty((count, width), np.float32)
