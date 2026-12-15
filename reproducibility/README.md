@@ -2,7 +2,38 @@
 
 We evaluate CAPRA on 13 datasets with 5 splits each using the [scPerturBench](https://github.com/bm2-lab/scPerturBench) protocol.
 
-Download the [datasets and GenePT embeddings](../README.md#data-collection) and place `datasets/` and `gene_embedding/` under `data/`. Run the commands from the repository root.
+Run all commands from the repository root.
+
+## Data downloads
+
+| Data | Source | Download |
+| --- | --- | --- |
+| Genetic perturbation datasets | [Figshare](https://doi.org/10.6084/m9.figshare.28147883) · [Zenodo](https://zenodo.org/records/14638780) | [Norman.h5ad.gz](https://zenodo.org/records/14638780/files/Norman.h5ad.gz?download=1) (example) |
+| GenePT embeddings | [Zenodo](https://zenodo.org/records/10833191) | [GenePT ZIP](https://zenodo.org/records/10833191/files/GenePT_emebdding_v2.zip?download=1) |
+
+## Input files
+
+Extract `GenePT_gene_protein_embedding_model_3_text.pickle` from the GenePT archive and save it as `data/gene_embedding/processed/genept_embeddings.pkl`.
+
+For each dataset, follow scPerturBench to prepare the [expression matrix and splits](https://github.com/bm2-lab/scPerturBench/blob/main/Perturbation_generalization/Genetic/myGears.py) for seeds 1–5 and [compute the observed DEG rankings](https://github.com/bm2-lab/scPerturBench/blob/main/Perturbation_generalization/Genetic/myUtil1.py#L87-L111). The example below shows the prepared inputs for Norman.
+
+```text
+data/
+├── datasets/
+│   └── Norman/
+│       ├── DEG_hvg5000.pkl
+│       └── hvg5000/GEARS/data/train/
+│           ├── perturb_processed.h5ad
+│           └── splits/
+│               ├── train_simulation_1_0.8.pkl
+│               ├── train_simulation_2_0.8.pkl
+│               ├── train_simulation_3_0.8.pkl
+│               ├── train_simulation_4_0.8.pkl
+│               └── train_simulation_5_0.8.pkl
+└── gene_embedding/
+    └── processed/
+        └── genept_embeddings.pkl
+```
 
 ## Run CAPRA
 
@@ -26,7 +57,23 @@ python reproducibility/calDEG_genetic.py
 python reproducibility/calPerformance_genetic.py
 ```
 
-The script uses `pertpy` and writes scores to `performance.tsv` for each dataset.
+The script uses `pertpy` to compute the scores.
+
+## Output files
+
+CAPRA saves predictions for each split. Each evaluation script writes one table per dataset.
+
+```text
+tmp/benchmark_results/Norman/
+├── hvg5000/capra/
+│   ├── savedModels1/result.h5ad
+│   ├── savedModels2/result.h5ad
+│   ├── savedModels3/result.h5ad
+│   ├── savedModels4/result.h5ad
+│   └── savedModels5/result.h5ad
+├── common_DEGs.tsv
+└── performance.tsv
+```
 
 ---
 
