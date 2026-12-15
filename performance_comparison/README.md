@@ -1,39 +1,33 @@
-# Benchmark integration
+# CAPRA benchmark
 
-`scPerturBench/` adapts [bm2-lab/scPerturBench](https://github.com/bm2-lab/scPerturBench) for CAPRA (source accessed 2026-04-28; exact upstream commit unrecorded). The wrappers use explicit input, workspace and result paths; `calPerformance_genetic.py` follows the local no-argument evaluation script. This directory carries the applicable [GNU GPL v3 license](LICENSE). Cite Wei et al., *Nature Methods* **23**, 451–464 (2026), [DOI:10.1038/s41592-025-02980-0](https://doi.org/10.1038/s41592-025-02980-0).
+We evaluate CAPRA on 13 datasets with 5 splits each using the [scPerturBench](https://github.com/bm2-lab/scPerturBench) protocol.
 
-## Data and output layout
-
-Set `CAPRA_DATA_ROOT` to the input root containing `datasets/` and `gene_embedding/` (default: repository `data/`). For each dataset, the wrappers use `datasets/DATASET/filter_hvg5000_logNor.h5ad` or `datasets/DATASET/hvg5000/GEARS/data/train/perturb_processed.h5ad`, the released `splits/train_simulation_SEED_0.8.pkl`, and `datasets/DATASET/DEG_hvg5000.pkl` for scoring. CAPRA and scouter use `gene_embedding/processed/genept_embeddings.pkl`; GenePert uses its raw GenePT asset. scGPT requires pretrained weights.
-
-`CAPRA_RESULTS_ROOT` defaults to `tmp/benchmark_results` and stores `DATASET/hvg5000/METHOD/savedModelsSEED/result.h5ad`. `CAPRA_WORKSPACE_ROOT` defaults to `tmp/benchmark_runs` for caches. Both directories must be outside the input tree. `CAPRA_OUTPUT_ROOT` is an alias for the results root. The GEARS helper copies released inputs into its working directory before execution. The R linear model uses the `plot` conda environment by default (`CAPRA_R_ENV` overrides it).
+Download the [datasets and GenePT embeddings](../README.md#data-collection) and place `datasets/` and `gene_embedding/` under `data/`. Run the commands from the repository root.
 
 ## Run CAPRA
 
-The CAPRA wrapper reads the released split selected by seed 1–5, uses training seed 24 and the study's 80-epoch / 500-predicted-cell settings. Run one dataset and split from the repository root:
-
 ```bash
-python - <<'PY'
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path('performance_comparison/scPerturBench').resolve()))
-from mycapra import trainModel
-trainModel('Norman', 1)
-PY
+python performance_comparison/scPerturBench/mycapra.py
 ```
 
-The GEARS, scouter, GenePert and scGPT wrappers use their respective upstream environments and assets. Relative paths in environment variables such as `GENEPERT_REPO` and `SCGPT_PRETRAINED_DIR` are resolved from the directory where you start Python.
+## Evaluate predictions
 
-## Calculate performance
-
-From `performance_comparison/`, run the local evaluation script in a Python environment with `pertpy`:
+### Common-DEGs
 
 ```bash
-python3 calPerformance_genetic.py
+python performance_comparison/calDEG_genetic.py
 ```
 
-The script reads DEG tables from `CAPRA_DATA_ROOT/datasets/` and predictions from `CAPRA_RESULTS_ROOT/DATASET/hvg5000/METHOD/`. If that method directory is absent, it reads predictions from the corresponding directory under `CAPRA_DATA_ROOT/datasets/`. All splits of a method on a dataset use the same directory. The script reports missing predictions and writes scores for available splits to `CAPRA_RESULTS_ROOT/DATASET/lm.performance.tsv`. The default output is `tmp/benchmark_results/DATASET/lm.performance.tsv` relative to the repository root.
+`common_DEGs.tsv` reports the number of genes shared by the predicted and observed Top-*k* lists for *k* = 10, 20, 50, 100 and 200.
 
-The dataset, method, seed and metric lists are set at the end of the script. The default method is `linearModel`.
+### Mean response and distribution metrics
 
-The existing `results/genetic_results.tsv` has 268,281 rows covering 13 datasets, five seeds and six method labels. `linearModel` is a supplementary comparison. The table is included as released; use the supplied benchmark splits and DEG files when generating new scores.
+`calPerformance_genetic.py` requires `pertpy` and evaluates `linearModel` by default. To evaluate CAPRA, set `methods = ['capra']` at the end of the script.
+
+```bash
+python performance_comparison/calPerformance_genetic.py
+```
+
+---
+
+[Benchmark results](results/genetic_results.tsv) · [Wei et al., *Nature Methods* (2026)](https://doi.org/10.1038/s41592-025-02980-0) · [GNU GPL v3](LICENSE)
