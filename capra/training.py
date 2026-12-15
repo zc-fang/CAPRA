@@ -586,7 +586,7 @@ class CAPRATrainingModule(nn.Module):
     def predict_condition(self, condition, count, seed, batch_size=192,
                           control_prediction_mode=None, control_context_k_choices=None,
                           control_context_mean_local_weight=None, *, distribution_decoder: bool = True):
-        """Return J4 conditional means or sample native zero-atom cells from them."""
+        """Average predictions over four control contexts per profile and optionally sample cells."""
         self.eval()
         device = next(self.parameters()).device
         options = self.cfg['data']

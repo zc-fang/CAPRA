@@ -874,7 +874,8 @@ class CAPRA:
     ) -> Dict[str, np.ndarray]:
         """Generate expression profiles and optionally report anchor donor support.
 
-        Set distribution_decoder=False to return the J4 conditional means.
+        Set distribution_decoder=False to return the predicted mean expression
+        averaged over four sampled control contexts per profile.
         """
         if self.fitted is None or self.data is None or self.data.assets is None:
             raise ValueError("predict requires a trained model")

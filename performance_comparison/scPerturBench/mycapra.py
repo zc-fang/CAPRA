@@ -42,7 +42,6 @@ import anndata as ad
 import pandas as pd
 import numpy as np
 import scanpy as sc
-import torch
 from scipy import sparse
 from frame import CAPRA, CAPRAData
 from tqdm import tqdm
@@ -165,7 +164,7 @@ def trainModel(DataSet, seed):
         patience=10,
         num_workers=8,
         pin_memory=True,
-        seed=24,
+        seed=CAPRA_GLOBAL_SEED,
         batch_size=192,
         learning_rate=6e-4,
         weight_decay=1e-4,
@@ -196,16 +195,12 @@ def trainModel(DataSet, seed):
     result.write_h5ad('{}/result.h5ad'.format(dirOut))
 
 
-### conda activate perturb
 seeds = [1, 2, 3, 4, 5]
 
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
 CombPertDataSets = ['Norman', 'Wessels', 'Schmidt', "Replogle_exp6"]
-device = torch.device("cuda:1" if torch.cuda.is_available() else "cpu")
 
 if __name__ == "__main__":
-    # for myDataSet in tqdm(chain(['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential"])):
-    # for myDataSet in tqdm(chain(["Replogle_K562essential"],CombPertDataSets)):
     for myDataSet in tqdm(chain(SinglePertDataSets, CombPertDataSets)):
         for seed in tqdm(seeds):
             trainModel(myDataSet, seed)
