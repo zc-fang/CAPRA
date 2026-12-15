@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from utils import (
     apply_sparse_residual_guard,
     TorchInitializationContext,
-    stable_int_from_text,
+    derive_seed,
 )
 
 
@@ -217,7 +217,7 @@ class CAPRAModel(nn.Module):
         self.shared_u_raw = nn.Parameter(torch.zeros(latent_dim, latent_dim))
         self.shared_v_raw = nn.Parameter(torch.zeros(latent_dim, latent_dim))
         for tag in ['u', 'v']:
-            generator = torch.Generator().manual_seed(stable_int_from_text(f'R11-SD-init|{initialization_seed}|basis_{tag}'))
+            generator = torch.Generator().manual_seed(derive_seed("initialization", initialization_seed, f"basis_{tag}"))
             initial = torch.randn(latent_dim, latent_dim, dtype=torch.float64, generator=generator)
             q, r = torch.linalg.qr(initial, mode='reduced')
             sign = torch.where(r.diagonal() < 0, -torch.ones(latent_dim, dtype=q.dtype), torch.ones(latent_dim, dtype=q.dtype))

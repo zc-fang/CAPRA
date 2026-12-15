@@ -78,6 +78,21 @@ def stable_int_from_text(text: str) -> int:
     return int.from_bytes(digest, byteorder="little", signed=False)
 
 
+# These prefixes are part of the original hash inputs. Keep them fixed to
+# reproduce model initialization, training batches and sampled cells.
+_SEED_PREFIXES = {
+    "training_sampling": "R10-shape",
+    "cell_sampling": "R10-native",
+    "initialization": "R11-SD-init",
+}
+
+
+def derive_seed(stream: str, *fields: object) -> int:
+    """Derive a seed from a named random stream and its ordered fields."""
+    key = "|".join((_SEED_PREFIXES[stream], *(f"{field}" for field in fields)))
+    return stable_int_from_text(key)
+
+
 def _unique_canonical_conditions(conditions: List[str]) -> List[str]:
     """Return sorted unique non-control canonical condition names."""
     canonical = {
@@ -533,7 +548,7 @@ class TorchInitializationContext:
         torch.nn.init.uniform_(bias, -1 / math.sqrt(in_features), 1 / math.sqrt(in_features))
         torch.nn.init.kaiming_uniform_(weight, a=math.sqrt(5), generator=self.generator)
         torch.nn.init.uniform_(bias, -1 / math.sqrt(in_features), 1 / math.sqrt(in_features), generator=self.generator)
-        generator = torch.Generator(device='cpu').manual_seed(stable_int_from_text(f'R11-SD-init|{int(seed)}|extra_s'))
+        generator = torch.Generator(device='cpu').manual_seed(derive_seed("initialization", int(seed), "extra_s"))
         coefficient_weight = torch.empty(dimension, in_features)
         coefficient_bias = torch.empty(dimension)
         torch.nn.init.kaiming_uniform_(coefficient_weight, a=math.sqrt(5), generator=generator)
