@@ -56,12 +56,16 @@ from scgpt.utils import set_seed, map_raw_id_to_vocab_id, compute_perturbation_m
 matplotlib.rcParams["savefig.transparent"] = False
 warnings.filterwarnings("ignore")
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+if __package__:
+    from .myUtil1 import resolve_data_root, resolve_results_root
+else:
+    from myUtil1 import resolve_data_root, resolve_results_root
+
 DATASETS_ROOT = resolve_data_root() / "datasets"
 RESULTS_ROOT = resolve_results_root()
 DEFAULT_SCGPT_MODEL_DIR = resolve_data_root() / "scgpt"
 
-# settings for data prcocessing
+# Data processing
 pad_token = "<pad>"
 special_tokens = [pad_token, "<cls>", "<eoc>"]
 pad_value = 0  # for padding values
@@ -83,7 +87,7 @@ load_param_prefixs = [
 ]
 
 # settings for optimizer
-lr = 1e-4  # or 1e-4
+lr = 1e-4
 batch_size = 64
 eval_batch_size = 64
 schedule_interval = 1
@@ -100,7 +104,7 @@ use_fast_transformer = True  # whether to use fast transformer
 
 # logging
 log_interval = 100
-load_model = os.environ.get("SCGPT_PRETRAINED_DIR", str(DEFAULT_SCGPT_MODEL_DIR))
+load_model = str(Path(os.environ.get("SCGPT_PRETRAINED_DIR", DEFAULT_SCGPT_MODEL_DIR)).expanduser().resolve())
 
 '''
 https://github.com/bowang-lab/scGPT/blob/main/tutorials/Tutorial_Perturbation.ipynb
@@ -290,7 +294,6 @@ def train_scGPT(DataSet, istrain=True, seed = 1):
                 mapped_input_gene_ids = map_raw_id_to_vocab_id(input_gene_ids, gene_ids)
                 mapped_input_gene_ids = mapped_input_gene_ids.repeat(batch_size, 1)
 
-                # src_key_padding_mask = mapped_input_gene_ids.eq(vocab[pad_token])
                 src_key_padding_mask = torch.zeros_like(
                     input_values, dtype=torch.bool, device=device
                 )
@@ -332,8 +335,6 @@ def train_scGPT(DataSet, istrain=True, seed = 1):
             scaler.step(optimizer)
             scaler.update()
 
-            # torch.cuda.empty_cache()
-
             total_loss += loss.item()
             total_mse += loss_mse.item()
             if batch % log_interval == 0 and batch > 0:
@@ -341,7 +342,6 @@ def train_scGPT(DataSet, istrain=True, seed = 1):
                 ms_per_batch = (time.time() - start_time) * 1000 / log_interval
                 cur_loss = total_loss / log_interval
                 cur_mse = total_mse / log_interval
-                # ppl = math.exp(cur_loss)
                 logger.info(
                     f"| epoch {epoch:3d} | {batch:3d}/{num_batches:3d} batches | "
                     f"lr {lr:05.4f} | ms/batch {ms_per_batch:5.2f} | "
@@ -359,7 +359,7 @@ def train_scGPT(DataSet, istrain=True, seed = 1):
     modeloutPT = get_model_output_path(DataSet, seed)
     if modeloutPT.is_file() and istrain:
         print(f"[skip train] {DataSet} seed {seed}: found {modeloutPT}")
-        return   ### 已经跑过模型就不需要重新跑了
+        return
     print (DataSet)
     logger = scg.logger
     scg.utils.add_file_handler(logger,  "run.log")
@@ -464,7 +464,7 @@ def train_scGPT(DataSet, istrain=True, seed = 1):
 
     model.to(device)
 
-    if not istrain:  return pert_data, model, gene_ids  #### 进行预测
+    if not istrain:  return pert_data, model, gene_ids
 
 
     criterion = masked_mse_loss
@@ -566,10 +566,6 @@ def doPredict(DataSet, seed):
     result = make_h5ad_dataframe_index_safe(result)
     write_h5ad_atomic(result, resultOut)
 
-'''
-conda activate scGPT
-'''
-
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
 CombPertDataSets = ['Norman', 'Wessels', 'Schmidt', "Replogle_exp6"]
 epochs = 15
@@ -578,7 +574,6 @@ set_seed(42)
 seeds = [1, 2, 3, 4, 5]
 
 if __name__ == '__main__':
-    print ('hello, world')
     for myDataSet in chain(["Replogle_K562essential"]):
         for seed in seeds:
             modeloutPT = get_model_output_path(myDataSet, seed)

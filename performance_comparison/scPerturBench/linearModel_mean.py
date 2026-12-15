@@ -81,7 +81,7 @@ def predExp_single(DataSet, seed=1, senario='trainMean'):
 
 
 def getConditionExp_comb(adata_train_single, test_perts_combo, adata_control):
-    adata_train_single_pert = list(adata_train_single.obs['perturbation'].unique())  ### 训练数据集单个扰动的列
+    adata_train_single_pert = list(adata_train_single.obs['perturbation'].unique())
     exp_list = []
     mean_groupby = adata_train_single.to_df().groupby(adata_train_single.obs['perturbation']).mean()
     mean_all = mean_groupby.mean(axis=0)
@@ -180,24 +180,8 @@ seeds = [1, 2, 3, 4, 5]
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
 CombPertDataSets = ['Norman', 'Wessels', 'Schmidt', "Replogle_exp6"]
 
-### conda activate gears
-
 if __name__ == '__main__':
-    print ('hello, world')
-
-    #### single
     for DataSet in tqdm(["Papalexi", "Schmidt"]):
         for seed in tqdm(seeds):
             predExp_single(DataSet, seed = seed, senario='controlMean')
             predExp_single(DataSet, seed = seed, senario='trainMean')
-            #generateH5ad(DataSet, seed, senario='controlMean')
-            #generateH5ad(DataSet, seed, senario='trainMean')
-            
-
-    # for DataSet in tqdm(CombPertDataSets):
-    #     for seed in tqdm(seeds):
-    #         predExp_combination(DataSet, seed = seed, senario='controlMean')
-    #         predExp_combination(DataSet, seed = seed, senario='trainMean')
-
-    #         generateH5ad(DataSet, seed, senario='controlMean')
-    #         generateH5ad(DataSet, seed, senario='trainMean')

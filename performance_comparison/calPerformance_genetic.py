@@ -2,25 +2,23 @@ import os, sys, warnings
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent
 SCPERTURBENCH_DIR = SCRIPT_DIR / "scPerturBench"
-DATASETS_ROOT = REPO_ROOT / "data" / "datasets"
 
 if str(SCPERTURBENCH_DIR) not in sys.path:
     sys.path.insert(0, str(SCPERTURBENCH_DIR))
 
-from myUtil1 import *
+from myUtil1 import DATASETS_ROOT, RESULTS_ROOT
+import anndata as ad
+import numpy as np
+import pandas as pd
 import pickle
 import pertpy as pt
+import scanpy as sc
 from itertools import chain
 from multiprocessing import Pool
+from scipy import sparse
+from tqdm import tqdm
 warnings.filterwarnings('ignore')
-import matplotlib.pyplot as plt
-import seaborn as sns
-from scipy import stats
-
-REPO_ROOT = SCRIPT_DIR.parent
-DATASETS_ROOT = REPO_ROOT / "data" / "datasets"
 
 
 def myPool(func, iterable, processes=20):
@@ -132,9 +130,9 @@ def calPerfor(X):
             with SuppressOutput():
                 Distance = pt.tools.Distance(metric=metric,  layer_key='X')
                 if doSubSample and metric in ['edistance', 'wasserstein', 'sym_kldiv']:
-                    pairwise_df = Distance.onesided_distances(adata_subSample, groupby="Expcategory", selected_group='imputed', groups=["stimulated"])  ###
+                    pairwise_df = Distance.onesided_distances(adata_subSample, groupby="Expcategory", selected_group='imputed', groups=["stimulated"])
                 else:
-                    pairwise_df = Distance.onesided_distances(adata, groupby="Expcategory", selected_group='imputed', groups=["stimulated"])  ### 已经转换好了，不需要1-pairwise_df进行转换
+                    pairwise_df = Distance.onesided_distances(adata, groupby="Expcategory", selected_group='imputed', groups=["stimulated"])
                 perf = round(pairwise_df['stimulated'], 4)
                 if metric == 'sym_kldiv':
                     perf = np.log2(perf + 1)       
@@ -154,11 +152,20 @@ def calPerfor(X):
         print (e); print (X)
 
 
+def prediction_path(dataset, method, seed):
+    """Use a single prediction directory for all splits of a dataset and method."""
+    relative = Path(dataset) / "hvg5000" / method
+    directory = RESULTS_ROOT / relative
+    if not directory.is_dir() and (DATASETS_ROOT / relative).is_dir():
+        directory = DATASETS_ROOT / relative
+    return directory / f"savedModels{seed}" / "result.h5ad"
+
+
 def f_calPerfor(X):
     DataSet, method, seed, condition_column, control_tag = X
     mylist_parameter1 = []
     results_list = []
-    filein = DATASETS_ROOT / DataSet / "hvg5000" / method / f"savedModels{seed}" / "result.h5ad"
+    filein = prediction_path(DataSet, method, seed)
     if not filein.is_file(): return
     adata = sc.read_h5ad(filein)
     perturbations = adata.obs[condition_column].unique()
@@ -180,23 +187,26 @@ def f_calPerfor(X):
 def ff_calPerfor(DataSet, condition_column = 'perturbation', control_tag = 'control'):
     mylist_parameter = []
     print (DataSet)
-    # fileout = DATASETS_ROOT / DataSet / "performance.tsv"
-    fileout = f"/home/fzc/projects/202604_CAPRA/data/datasets/{DataSet}/lm.performance.tsv"
+    fileout = RESULTS_ROOT / DataSet / "lm.performance.tsv"
     for seed in seeds:
         for method in methods:
-            mylist_parameter.append([DataSet, method, seed, condition_column, control_tag])
+            filein = prediction_path(DataSet, method, seed)
+            if filein.is_file():
+                print(f"Scoring {filein}")
+                mylist_parameter.append([DataSet, method, seed, condition_column, control_tag])
+            else:
+                print(f"Missing prediction: {filein}")
     results = myPool(f_calPerfor, mylist_parameter, processes=20)
+    if not results:
+        return
     results = pd.concat(results)
+    fileout.parent.mkdir(parents=True, exist_ok=True)
     results.to_csv(fileout, sep='\t', index=False)
 
-
-### conda activate pertpyV7
-### export OPENBLAS_NUM_THREADS=20, export JAX_PLATFORMS=cpu
 
 doSubSample = True
 control_list = ['control', 'MCF7_control_1.0', 'A549_control_1.0', 'K562_control_1.0']
 seeds = [1, 2, 3, 4, 5]
-# methods= ['scGPT', 'GEARS', 'GenePert', 'scouter', 'capra']
 methods= ['linearModel']
 
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
@@ -206,6 +216,5 @@ metrics = ['mse', 'pearson_distance', 'edistance', 'sym_kldiv', 'wasserstein']
 
 
 if __name__ == '__main__':
-    print ('hello, world')
     for DataSet in tqdm(chain(SinglePertDataSets + CombPertDataSets)):
         ff_calPerfor(DataSet)

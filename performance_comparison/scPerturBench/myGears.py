@@ -20,7 +20,7 @@ import sys, subprocess, os
 from pathlib import Path
 from scipy import sparse
 from myUtil1 import *
-from gears import PertData, GEARS
+from gears import PertData, GEARS  # GEARS 0.1.0
 from gears.inference import evaluate, compute_metrics
 import anndata as ad
 import torch
@@ -53,7 +53,7 @@ def trainModel(adata, issplit = False, seed = 1):
     # set up and train a model
     gears_model = GEARS(pert_data, device = device)
     gears_model.model_initialize(hidden_size = 64)
-    gears_model.train(epochs = 15)  ### epochs
+    gears_model.train(epochs = 15)
     gears_model.save_model('savedModels{}'.format(seed))
     return gears_model
 
@@ -92,7 +92,7 @@ def runGears(DataSet, issplit=False, redo=False, seed = 1):
 def loadModel(dirName, seed):
     os.chdir(dirName)
     pert_data = PertData('./data')
-    pert_data.load(data_path = './data/train') #
+    pert_data.load(data_path = './data/train')
     pert_data.prepare_split(split = 'simulation', seed = seed, train_gene_set_size=.8)
     pert_data.get_dataloader(batch_size = 32, test_batch_size = 128)
     gears_model = GEARS(pert_data, device = device)
@@ -154,20 +154,8 @@ device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
 CombPertDataSets = ['Norman', 'Wessels', 'Schmidt', "Replogle_exp6"]
 
-'''
-conda activate gears  0.1.0 version
-'''
-
-
 if __name__ == '__main__':
-    print ('hello, world')
-    # for myDataSet in tqdm(chain(CombPertDataSets, SinglePertDataSets)):
-    # for myDataSet in tqdm(['Wessels']):
-    #     print (myDataSet)
-    #     for seed in seeds:
-    #         runGears(myDataSet, issplit=True, redo=False, seed = seed)    ### split data
-
     for myDataSet in ["Papalexi", "Schmidt"]:
         for seed in tqdm(seeds):
-            runGears(myDataSet, issplit=False, redo=False, seed = seed) ### train model
+            runGears(myDataSet, issplit=False, redo=False, seed = seed)
             getPredict(myDataSet, seed)

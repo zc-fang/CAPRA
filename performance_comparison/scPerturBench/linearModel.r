@@ -41,7 +41,6 @@ solve_y_axb <- function(Y, A = NULL, B = NULL, A_ridge = 0.01, B_ridge = 0.01){
   if(! is.null(A) && ! is.null(B)){
     stopifnot(nrow(Y) == nrow(A))
     stopifnot(ncol(Y) == ncol(B))
-    # fit <- lm.fit(kronecker(t(B), A), as.vector(Y))
     tmp <- as.matrix(Matrix::solve(t(A) %*% A + Matrix::Diagonal(ncol(A)) * A_ridge) %*% t(A) %*% Y %*% t(B) %*% Matrix::solve(B %*% t(B) + Matrix::Diagonal(nrow(B)) * B_ridge))
   }else if(is.null(B)){
     fit <- lm.fit(A, Y)

@@ -130,16 +130,13 @@ def trainModel(DataSet, seed):
     result.write_h5ad('{}/result.h5ad'.format(dirOut))
 
 
-### conda activate cpa
 seeds = [1, 2, 3, 4, 5]
 set_seeds(24)
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
 CombPertDataSets = ['Norman', 'Wessels', 'Schmidt', "Replogle_exp6"]
-device = torch.device("cuda:1" if torch.cuda.is_available() else "cpu")
 
 
 if __name__ == '__main__':
-    print ('hello, world')
     for myDataSet in tqdm(["Papalexi", "Schmidt"]):
         print (myDataSet)
         for seed in tqdm(seeds):

@@ -82,7 +82,7 @@ def preData1(DataSet, seed, isComb=False):
             norman_adata.obs = new_obs
             # Override the perturb_processed.h5ad
             norman_adata.write_h5ad("data/train/perturb_processed.h5ad")
-            # Delete the data_pyg folder because it has the problematic references to the 
+            # Rebuild cached cell graphs after normalizing condition names.
             data_pyg_folder = Path("data/train/data_pyg")
             if data_pyg_folder.exists():
                 (data_pyg_folder / "cell_graphs.pkl").unlink(missing_ok = True)
@@ -96,14 +96,15 @@ def preData1(DataSet, seed, isComb=False):
         double_test = np.setdiff1d(double_pert, double_training).tolist()
         double_test = double_test[0:(len(double_test)//2)]
         double_holdout = np.setdiff1d(double_pert, double_training + double_test).tolist()
-        set2conditions = {   #### 组合扰动50% is  double_training, 25% is  double_test, 25% is double_holdout
+        # This fit includes all single perturbations and half the combinations.
+        set2conditions = {
             "train": single_pert + double_training,
             "test": double_test,
             "val": double_holdout
         }
     else:
         pert_data = PertData('./data')
-        pert_data.load(data_path = './data/train') # load the
+        pert_data.load(data_path = './data/train')
         pert_data.prepare_split(split = 'simulation', seed = seed, train_gene_set_size=.8)
         set2conditions = pert_data.set2conditions
 
@@ -129,7 +130,6 @@ def generateExp(cellNum, means, std):
     return expression_matrix
 
 
-### 根据预测的生成表达量
 def generateH5ad(DataSet, seed = 1):
     dirName = get_linear_model_dir(DataSet)
     os.chdir(dirName)
@@ -177,6 +177,7 @@ def generateH5ad(DataSet, seed = 1):
 
 
 def predComb(DataSet, seed):
+    """Combine single-gene predictions with additive double-gene predictions from trainMean."""
     dirName = get_linear_model_dir(DataSet)
     os.chdir(dirName)
     filein1 = dirName / f"savedModels{seed}" / "pred.tsv"
@@ -191,27 +192,15 @@ def predComb(DataSet, seed):
     dirOut = dirName / f"savedModels{seed}"
     pred.to_csv(dirOut / "pred.tsv", sep='\t')
 
-'''
-conda activate linear_perturbation_prediction
-'''
 
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
 CombPertDataSets = ['Norman', 'Wessels', 'Schmidt', "Replogle_exp6"]
 seeds = [1, 2, 3, 4, 5]
 
 if __name__ == '__main__':
-    print ('hello, world')
     for DataSet in tqdm(["Replogle_K562essential", "Papalexi", "Schmidt"]):
         print (DataSet)
         for seed in tqdm(seeds):
             preData1(DataSet, seed, isComb=False)
             runLinearModel(DataSet, seed)
             generateH5ad(DataSet, seed)
-
-"""    for DataSet in tqdm(CombPertDataSets):
-        print (DataSet)
-        for seed in tqdm(seeds):
-            preData1(DataSet, seed, isComb=True)
-            runLinearModel(DataSet, seed)
-            predComb(DataSet, seed)
-            generateH5ad(DataSet, seed)"""

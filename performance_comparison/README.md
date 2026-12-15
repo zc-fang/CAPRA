@@ -22,7 +22,7 @@ trainModel('Norman', 1)
 PY
 ```
 
-The GEARS, scouter, GenePert and scGPT wrappers use their respective upstream environments and assets.
+The GEARS, scouter, GenePert and scGPT wrappers use their respective upstream environments and assets. Relative paths in environment variables such as `GENEPERT_REPO` and `SCGPT_PRETRAINED_DIR` are resolved from the directory where you start Python.
 
 ## Calculate performance
 
@@ -32,6 +32,8 @@ From `performance_comparison/`, run the local evaluation script in a Python envi
 python3 calPerformance_genetic.py
 ```
 
-The script reads predictions and DEG tables from `data/datasets/`. Its dataset, method, seed and metric lists are set at the end of the script; `ff_calPerfor` specifies the output TSV path. The default method is `linearModel`.
+The script reads DEG tables from `CAPRA_DATA_ROOT/datasets/` and predictions from `CAPRA_RESULTS_ROOT/DATASET/hvg5000/METHOD/`. If that method directory is absent, it reads predictions from the corresponding directory under `CAPRA_DATA_ROOT/datasets/`. All splits of a method on a dataset use the same directory. The script reports missing predictions and writes scores for available splits to `CAPRA_RESULTS_ROOT/DATASET/lm.performance.tsv`. The default output is `tmp/benchmark_results/DATASET/lm.performance.tsv` relative to the repository root.
+
+The dataset, method, seed and metric lists are set at the end of the script. The default method is `linearModel`.
 
 The existing `results/genetic_results.tsv` has 268,281 rows covering 13 datasets, five seeds and six method labels. `linearModel` is a supplementary comparison. The table is included as released; use the supplied benchmark splits and DEG files when generating new scores.

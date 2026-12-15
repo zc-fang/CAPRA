@@ -26,7 +26,7 @@ from myUtil1 import resolve_data_root, resolve_results_root, get_gears_result_pa
 DATASETS_ROOT = resolve_data_root() / "datasets"
 RESULTS_ROOT = resolve_results_root()
 EMBEDDING_PATH = Path(os.environ.get("GENEPERT_EMBEDDING_PATH", resolve_data_root() / "gene_embedding/GenePT_v2_raw/GenePT_gene_embedding_ada_text.pickle")).expanduser().resolve()
-GENEPERT_REPO = Path(os.environ.get("GENEPERT_REPO", str(REPO_ROOT.parent / "GenePert")))
+GENEPERT_REPO = Path(os.environ.get("GENEPERT_REPO", REPO_ROOT.parent / "GenePert")).expanduser().resolve()
 
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -135,7 +135,6 @@ def generateExp(cellNum, means, std):
     return expression_matrix
 
 
-### 根据预测的生成表达量
 def generateH5ad(DataSet, seed = 1):
     dirName = get_genepert_dir(DataSet)
     os.chdir(dirName)
@@ -183,7 +182,6 @@ def generateH5ad(DataSet, seed = 1):
 
 
 
-### conda activate gears
 seeds = [1, 2, 3, 4, 5]
 
 SinglePertDataSets = ['Adamson', "Frangieh", "TianActivation", "TianInhibition", "Replogle_exp7", "Replogle_exp8", "Papalexi", "Replogle_RPE1essential", "Replogle_K562essential"]
@@ -191,7 +189,6 @@ CombPertDataSets = ['Norman', 'Wessels', 'Schmidt', "Replogle_exp6"]
 
 
 if __name__ == '__main__':
-    print ('hello, world')
     for myDataSet in ["Schmidt"]:
         print (myDataSet)
         for seed in tqdm(seeds):
