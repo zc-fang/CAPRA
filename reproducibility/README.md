@@ -58,12 +58,12 @@ python reproducibility/calDEG_genetic.py
 
 ### Mean response and distribution metrics
 
-Create a separate Conda environment for evaluation with `pertpy`. This one-time setup uses the CPU build of JAX tested on Linux.
+Create a separate Conda environment for evaluation with `pertpy`. We tested these versions on Linux with the CPU build of JAX. If you already have an environment named `calperform`, choose a new name in both the create and activate commands.
 
 ```bash
-conda create -n calperform -y --override-channels -c conda-forge \
-    python==3.13.11 pertpy==1.0.5 scanpy==1.12 anndata==0.12.9 \
-    numpy==2.3.5 pandas==2.3.3 scipy==1.16.3 scikit-learn==1.8.0 tqdm==4.67.2 \
+conda create -n calperform --override-channels -c conda-forge \
+    python==3.13.11 pertpy==1.0.5 scanpy==1.12 anndata==0.12.9 mudata==0.3.2 \
+    numpy==2.3.5 pandas==2.3.3 scipy==1.16.3 scikit-learn==1.8.0 statsmodels==0.14.6 tqdm==4.67.2 \
     ott-jax==0.6.0 jax==0.7.2 "jaxlib=0.7.2=cpu*" \
     numpyro==0.20.0 flax==0.10.4 optax==0.2.6 orbax-checkpoint==0.8.0
 ```
