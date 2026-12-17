@@ -28,8 +28,20 @@ Open [the measured Norman example](demo/demo_norman_subset.ipynb) or [the own-da
 
 The files in `demo/data/` are small, processed demonstration assets committed for reproducibility. They are not a replacement for the original benchmark releases.
 
-- **scPerturBench benchmark and data.** The benchmark protocol and dataset collection used for CAPRA comparisons are described by Wei et al., “Benchmarking algorithms for generalizable single-cell perturbation response prediction,” *Nature Methods* 23, 451–464 (2025), DOI [10.1038/s41592-025-02980-0](https://www.nature.com/articles/s41592-025-02980-0). The authors' benchmark data release is available at [Figshare, DOI 10.6084/m9.figshare.28147883](https://doi.org/10.6084/m9.figshare.28147883); this Figshare record is the download link for the scPerturBench datasets.
-- **GenePT embeddings.** The demos use the gene-indexed vectors from Chen and Zou, “Simple and effective embedding model for single-cell biology built from ChatGPT,” *Nature Biomedical Engineering* 9, 483–493 (2024), DOI [10.1038/s41551-024-01284-6](https://www.nature.com/articles/s41551-024-01284-6). The embedding archive is available from [Zenodo, DOI 10.5281/zenodo.10833191](https://zenodo.org/doi/10.5281/zenodo.10833191); this Zenodo record is the download link for the GenePT data. The accompanying source code and processing notes are maintained at [yiqunchen/GenePT](https://github.com/yiqunchen/GenePT).
+- **scPerturBench benchmark and data.** The benchmark protocol and dataset collection used for CAPRA comparisons are described by Wei et al., “Benchmarking algorithms for generalizable single-cell perturbation response prediction,” *Nature Methods* 23, 451–464 (2025), DOI [10.1038/s41592-025-02980-0
+        
+        ](https://www.nature.com/articles/s41592-025-02980-0). The authors' benchmark data release is available at [Figshare, DOI 10.6084/m9.figshare.28147883
+        
+        ](https://doi.org/10.6084/m9.figshare.28147883
+        
+        ); this Figshare record is the download link for the scPerturBench datasets.
+- **GenePT embeddings.** The demos use the gene-indexed vectors from Chen and Zou, “Simple and effective embedding model for single-cell biology built from ChatGPT,” *Nature Biomedical Engineering* 9, 483–493 (2024), DOI [10.1038/s41551-024-01284-6
+        
+        ](https://www.nature.com/articles/s41551-024-01284-6). The embedding archive is available from [Zenodo, DOI 10.5281/zenodo.10833191
+        
+        ](https://zenodo.org/doi/10.5281/zenodo.10833191
+        
+        ); this Zenodo record is the download link for the GenePT data. The accompanying source code and processing notes are maintained at [yiqunchen/GenePT](https://github.com/yiqunchen/GenePT).
 
 ## Main API
 
