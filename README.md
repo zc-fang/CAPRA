@@ -6,8 +6,6 @@ CAPRA predicts transcriptional responses to unseen single- and double-gene pertu
 
 ![CAPRA architecture](figures/fig1.png)
 
-The model and its public API are implemented in `capra/`. See the manuscript's “Response anchors and model architecture” and “Training and conditional single-cell sampling” sections.
-
 ## Installation
 
 CAPRA is used directly from the source checkout. The tested environment uses Ubuntu 20.04.6, Python 3.9.7 and PyTorch 2.3.0 with CUDA 11.8. Training uses a CUDA-capable NVIDIA GPU.
