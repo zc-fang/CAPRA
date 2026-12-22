@@ -7,23 +7,18 @@
 # URL: https://github.com/bm2-lab/scPerturBench.git
 # Accessed: 2026-04-28.
 # License: GNU GPL v3; see ../LICENSE. Preserve applicable upstream notices.
-# Modified: 2026-09-30. Attribution/license notices clarified.
-# Original source commit was not recorded.
-#
-# Local modifications in this repository mainly concern path resolution,
-# environment setup, and benchmark integration.
+# Aligned with scPerturBench 63fd9b95071b894c4f39c8f7eb2bd42ca9a70a77 on 2026-12-22.
 
 library(SingleCellExperiment)
 library(tidyverse)
 library(rjson)
-library(S4Vectors)
 
 Args = commandArgs(T)
 seed = Args[1]
-dirName = normalizePath(Args[2], mustWork = FALSE)
+dirName = Args[2]
 
 setwd(dirName)
-pa = list()
+pa = {}
 pa$pca_dim = 10
 pa$ridge_penalty = .1
 pa$gene_embedding = 'training_data'
@@ -34,13 +29,14 @@ solve_y_axb <- function(Y, A = NULL, B = NULL, A_ridge = 0.01, B_ridge = 0.01){
   stopifnot(is.matrix(Y) || is(Y, "Matrix"))
   stopifnot(is.null(A) || is.matrix(A) || is(A, "Matrix"))
   stopifnot(is.null(B) || is.matrix(B) || is(B, "Matrix"))
-  
+
   center <- rowMeans(Y)
   Y <- Y - center
-  
+
   if(! is.null(A) && ! is.null(B)){
     stopifnot(nrow(Y) == nrow(A))
     stopifnot(ncol(Y) == ncol(B))
+    # fit <- lm.fit(kronecker(t(B), A), as.vector(Y))
     tmp <- as.matrix(Matrix::solve(t(A) %*% A + Matrix::Diagonal(ncol(A)) * A_ridge) %*% t(A) %*% Y %*% t(B) %*% Matrix::solve(B %*% t(B) + Matrix::Diagonal(nrow(B)) * B_ridge))
   }else if(is.null(B)){
     fit <- lm.fit(A, Y)
@@ -55,10 +51,10 @@ solve_y_axb <- function(Y, A = NULL, B = NULL, A_ridge = 0.01, B_ridge = 0.01){
   list(K = tmp, center = center)
 }
 
-filein = file.path('data', 'train', 'perturb_processed.h5ad')
+filein = 'data/train/perturb_processed.h5ad'
 sce <- zellkonverter::readH5AD(filein)
 
-filein = file.path('data', 'train', 'splits', paste0('set2conditions_', seed, '.tsv'))
+filein = paste0('data/train/splits/set2conditions_', seed, '.tsv')
 set2condition = rjson::fromJSON(file = filein)
 if(! "ctrl" %in% set2condition$train){
   set2condition$train <- c(set2condition$train, "ctrl")
@@ -129,7 +125,6 @@ pred <- as.matrix(gene_emb_sub %*% coefs$K %*% pert_emb_all + coefs$center + bas
 
 rownames(pred) <- rownames(psce)[na.omit(gene_matches)]
 
-dir.create(file.path(paste0('savedModels', seed)), showWarnings = FALSE, recursive = TRUE)
-fileout = file.path(paste0('savedModels', seed), 'pred.tsv')
+fileout = paste0('savedModels', seed, '/pred.tsv')
 
 write.table(pred, fileout, quote = FALSE, sep = '\t', col.names = NA, row.names = TRUE)
